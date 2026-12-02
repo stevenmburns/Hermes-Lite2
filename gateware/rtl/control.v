@@ -356,7 +356,9 @@ always @(posedge clk) rxclrstatus <= ~rxclrstatus;
 
 assign int_tx_on = (tx_on | ext_ptt ) & ~ext_txinhibit & run & temp_enabletx;
 
-assign pwr_envbias = int_tx_on & ~vna & pa_enable;
+// Keep the PA gate-bias LDO (U19) on whenever the PA is enabled, so the bias is already settled at
+// key-down. The drain supply (pwr_envpa) still switches with TX, so the PA draws no current in receive.
+assign pwr_envbias = ~vna & pa_enable & temp_enabletx;
 assign pwr_envop = int_tx_on;
 assign pa_exttr = int_tx_on;
 assign pa_inttr = int_tx_on & ~vna & (pa_enable | ~tr_disable);
