@@ -209,7 +209,7 @@ def edge(offs, db, level):
 def run_sweep(hl, rf, args, chain):
     sc = args.rate / 192000
     ref_off = 10e3 * sc
-    sweep = [o * sc for o in SWEEP_OFFSETS]
+    sweep = [o * sc for o in SWEEP_OFFSETS] if not args.offsets else [float(o) * 1e3 for o in args.offsets.split(',')]
     groups = [sweep[i:i + hl.nrx - 1] for i in range(0, len(sweep), hl.nrx - 1)]
     print(f'\nsweep ({chain} design, {args.rate / 1e3:.0f} ksps): receiver 1 at +{ref_off / 1e3:g} kHz is the '
           'reference; level read where the carrier must land')
@@ -296,6 +296,8 @@ def main():
     ap.add_argument('--lna', type=int, default=20, help='HL2 LNA gain, -12 to 48 dB')
     ap.add_argument('--seconds', type=float, default=1.0)
     ap.add_argument('--settle', type=float, default=0.5)
+    ap.add_argument('--offsets', default='',
+                    help='with --sweep: comma-separated offsets in kHz, as given (not scaled by rate)')
     ap.add_argument('--sweep', action='store_true', help='response and alias rejection sweep (see top)')
     ap.add_argument('--ifaddr', default=None, help="this computer's address on the radio's network (default: try every interface)")
     args = ap.parse_args()
