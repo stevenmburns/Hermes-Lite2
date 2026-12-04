@@ -31,7 +31,7 @@ RSEL = model.RATE_RSEL[RATE]
 R = model.RSEL_R[RSEL]
 HOLD = 2 * 12 + 6
 UNITS = (NS + 2) // 3
-ACTIVE = UNITS if RATE == 3 else NS     # streams with data (384k: the first UNITS)
+ACTIVE = 2 * UNITS if RATE == 3 else NS  # streams with data (384k: the first 2*UNITS)
 FS1 = 4.8e6
 OLD_GAIN = 64 * 25**4 / 2**19
 
@@ -282,12 +282,15 @@ async def test_rate_switch(dut):
               n_out=n_out, gap_set=set(range(400, 1601)))
 
 
-# 384k: four receivers, so four tones a run. Output bins are 375 Hz. Two passband
-# tones (one at the band edge), a FIR stopband image, and the second CIC's image
-# from 800 kHz onto -160 kHz, which no FIR can remove (design384.py: -56 dBc).
+# 384k: eight receivers, so eight tones a run (receivers 5-8 are FIR slot 1).
+# Output bins are 375 Hz. Passband tones (two at the band edges), FIR stopband
+# images, and the second CIC's images from 800 and 1040 kHz onto -160 and
+# +80 kHz, which no FIR can remove (design384.py: -56 and -83 dBc).
 # Each is checked against design384's prediction for that input frequency.
 TONES_384 = [(20.25e3, 1 << 16), (159.75e3, 1 << 16), (249.75e3, (1 << 17) - 1),
-             (800.25e3, (1 << 17) - 1)]
+             (800.25e3, (1 << 17) - 1),
+             (-80.25e3, 1 << 16), (-159.75e3, 1 << 16), (380.25e3, (1 << 17) - 1),
+             (1040.25e3, (1 << 17) - 1)]
 
 
 async def tones_384(dut):
@@ -328,7 +331,7 @@ async def tones_384(dut):
 @cocotb.test()
 async def test_rate_switch_384(dut):
     """192k, 384k, 48k, 384k, 192k on random input: every output must match the model,
-    including receivers 5-12 reading zero at 384k."""
+    including receivers 9-12 reading zero at 384k."""
     rng = np.random.default_rng(4)
     seg = [(2, 25 * 150), (3, 25 * 150), (0, 100 * 120), (3, 25 * 150), (2, 25 * 150)]
     rates = np.concatenate([np.full(nf, r) for r, nf in seg])

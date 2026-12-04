@@ -6,7 +6,7 @@
 //   cic_s1 (R=16, per receiver) -> CIC N=4 R=5/10/20 -> FIR /5 -> 192/96/48 kHz
 //                                  CIC N=4 R=5       -> FIR x2/5 -> 384 kHz
 //
-// 384 ksps serves only streams 0..UNITS-1 (8 of 24: receivers 1-4); the
+// 384 ksps serves only streams 0..2*UNITS-1 (16 of 24: receivers 1-8); the
 // others read zero. See "384 mode" below.
 //
 // cic_s2_shared's R=25 CIC alone leaves about +-35 kHz free of aliases. Here
@@ -43,24 +43,26 @@
 // lockstep and share one coefficient table. Every 5th CIC output starts a run
 // of S * FIR_NTAPS clocks, and out_strobe follows the last stream's result.
 //
-// 384 mode (rate 3). The FIR becomes a 245-tap prototype at 1.92 MHz (the
+// 384 mode (rate 3). The FIR becomes a 157-tap prototype at 1.92 MHz (the
 // 960 kHz stream with a zero between samples) kept at every 5th point
 // (sim_cocotb/cic_fir/design384.py), so output n uses only even or only odd
-// taps: 123 or 122 multiplies. Each unit serves one stream (slot 0) and runs
-// after the 5th and 2nd CIC output of each group, 160 and 240 clocks apart.
+// taps: 79 or 78 multiplies. Each unit serves two streams (slots 0 and 1,
+// 158 clocks a run) and runs after the 5th and 2nd CIC output of each group,
+// 160 and 240 clocks apart. Slot 2 reads zero.
 // Both coefficient sets share one M9K (cic_fir_crom.vh). The x2/5 set has a
 // shift 2 smaller, so its products are scaled by 4 into the same accumulator
 // and output stage; the result equals rounding at its own shift. Clean band
 // +-160 kHz, flat to 0.01 dB (CIC droop compensated); the second CIC's image
 // from 800 kHz limits rejection to about -83 dBc at 80 kHz, -68 at 120 kHz
-// and -56 at 160 kHz. Mode changes happen only after a 5th CIC output, where
+// and -56 at 160 kHz. A longer FIR would not improve any of that. Mode changes happen only after a 5th CIC output, where
 // both modes start a run. 192 ksps output is unchanged, bit for bit.
 //
 // Output timing. out_data holds each result until the next run overwrites
 // it, at least FIR_NTAPS clocks after the next run starts; the next run starts
 // 160 or 240 (384k), 400, 800 or 1600 clocks after this one. With NS=24 (S=3) the earliest
-// overwrite comes 153 clocks after out_strobe (123 taps), and radio.v reads all
-// receivers within 2*NR clocks of it.
+// overwrite comes 153 clocks after out_strobe at 192k (123 taps) and about 80 at
+// 384k (79 taps; slot 0 of the next run), and radio.v reads all receivers
+// within 2*NR clocks of it.
 
 module cic_fir_shared #(
   parameter NS = 24                       // I/Q streams, 1..36
@@ -146,8 +148,8 @@ module cic_fir_shared #(
     end
   endgenerate
 
-  // Unit g, slot j holds stream g + UNITS*j, so in 384 mode (slot 0 only) the
-  // units serve streams 0..UNITS-1: the first UNITS/2 receivers.
+  // Unit g, slot j holds stream g + UNITS*j, so in 384 mode (slots 0 and 1) the
+  // units serve streams 0..2*UNITS-1: the first UNITS receivers.
   //
   // Write side: after each CIC output, write slot j of every unit in clock j.
   reg       wr_run = 1'b0;
@@ -156,7 +158,7 @@ module cic_fir_shared #(
   reg [2:0] dcnt = 3'd0;                         // CIC outputs mod 5
   reg       run_go = 1'b0;
   reg       run_par = 1'b0;                      // 384 mode: odd-tap phase
-  // fm: 384 mode (x2/5 FIR, one stream a unit). It changes only after the 5th
+  // fm: 384 mode (x2/5 FIR, two streams a unit). It changes only after the 5th
   // CIC output of a group, where both modes start a run: /5 runs there; x2/5
   // runs there (even taps) and after the 2nd output (odd taps), so outputs come
   // 2 and 3 CIC outputs (160 and 240 clocks) apart.
@@ -200,8 +202,9 @@ module cic_fir_shared #(
       rk    <= 7'd0;
       base  <= wp - 7'd1;                        // newest sample
       par   <= run_par;
-      jlast <= fm ? 2'd0 : S - 1;
-      // Odd phase: 122 taps plus crom[501] = 0, so both phases take 123 clocks.
+      jlast <= fm ? 2'd1 : S - 1;
+      // Odd phase: 78 taps plus crom[256 + 157] = 0, so both phases take 79
+      // clocks a slot: 158 a run, within the 160 before the next can start.
       klast <= fm ? FIR384_NTAPS / 2 : FIR_NTAPS - 1;
     end else if (run) begin
       if (klast_hit) begin
@@ -278,7 +281,7 @@ module cic_fir_unit #(
   input      [17:0]        wr_data,
   input      [8:0]         raddr,
   input  signed [17:0]     coef,          // already registered, aligned with RAM output
-  input                    fm,            // 384 mode: scale products, slots 1.. read zero
+  input                    fm,            // 384 mode: scale products, slots 2.. read zero
   input                    v2, f2, l2,    // product stage: valid, first tap, last tap
   input      [1:0]         j2,            // product stage: stream
   output reg [S*24-1:0]    out_data = {S*24{1'b0}}
@@ -324,9 +327,9 @@ module cic_fir_unit #(
       res_j <= j2;
     end
     if (res_v) out_data[res_j*24 +: 24] <= ysat;
-    // 384 mode: slots 1.. read zero, cleared with each result so that out_data
-    // changes only next to out_strobe.
-    if (res_v && fm) out_data[S*24-1:24] <= {(S-1)*24{1'b0}};
+    // 384 mode: slots 2.. read zero, cleared with each result so that out_data
+    // changes only while a run is storing results.
+    if (res_v && fm) out_data[S*24-1:48] <= {(S-2)*24{1'b0}};
   end
 
 endmodule
