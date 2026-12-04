@@ -102,7 +102,7 @@ def chain(x, c0, fir_phase, rsel_req=0):
 # The FIR mode is taken from rx_rate when the 5th CIC output of a group is
 # written (d == 4 below), where both modes start a run. Every stream runs in
 # both modes.
-UNITS_S = 3
+UNITS_S = 3 if N2 == 4 else 2             # streams per FIR unit (cic_fir_shared S)
 
 
 def load_coefs384():

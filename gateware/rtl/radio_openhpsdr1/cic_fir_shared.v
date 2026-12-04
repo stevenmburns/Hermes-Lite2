@@ -138,7 +138,14 @@ module cic_fir_shared #(
   `include "cic_fir_coefs.vh"
 `endif
 
-  localparam S     = 3;                          // streams per FIR unit
+  // Streams per FIR unit. CIC_N6 (receive-only) builds use 2, so 12 units
+  // for 24 streams: the x2/5 FIR then has 157 taps (79 a phase, 158 clocks a
+  // 384k run) instead of 105, and the /5 FIR's runs take 246 of 400 clocks.
+`ifdef CIC_N6
+  localparam S     = 2;
+`else
+  localparam S     = 3;
+`endif
   localparam UNITS = (NS + S - 1) / S;
   localparam NSP   = UNITS * S;                  // padded stream count
 

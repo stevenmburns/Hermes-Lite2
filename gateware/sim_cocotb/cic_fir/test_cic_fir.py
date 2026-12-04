@@ -30,7 +30,7 @@ RATE = int(os.environ.get("RATE", "2"))
 RSEL = model.RATE_RSEL[RATE]
 R = model.RSEL_R[RSEL]
 HOLD = 2 * 12 + 6
-UNITS = (NS + 2) // 3
+UNITS = (NS + model.UNITS_S - 1) // model.UNITS_S
 FS1 = 4.8e6
 OLD_GAIN = 64 * 25**4 / 2**19
 

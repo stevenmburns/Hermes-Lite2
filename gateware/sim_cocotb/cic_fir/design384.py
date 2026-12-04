@@ -6,7 +6,8 @@ Chain (76.8 MHz ADC clock):
 cic_s1 and the second CIC are unchanged from 192 ksps. The FIR is a prototype
 lowpass at 1.92 MHz (the 960 kHz stream with a zero between samples), kept at
 every 5th point. Output n sits at virtual index 5n, so it uses prototype taps
-of one parity: even taps for even n, odd taps for odd n. With NTAPS = 105 that
+of one parity: even taps for even n, odd taps for odd n. With NTAPS = 105 (157 in
+CIC_N6 builds, 2 streams a unit: 79 or 78 multiplies, 158 clocks) that
 is 53 or 52 multiplies an output (the odd phase padded to 53), and outputs come
 2 or 3 CIC outputs apart (160 or 240 clocks), so one FIR unit serves its three
 streams in 159 clocks. Eight units give 24 streams: all 12 receivers.
@@ -38,7 +39,9 @@ FS_CIC2 = 960e3
 L, M = 2, 5
 FS_V = FS_CIC2 * L          # 1.92 MHz virtual rate
 FS_OUT = FS_V / M           # 384 kHz
-NTAPS = 105
+# 105 with 3 streams a FIR unit (3 * 53 = 159 of 160 clocks); CIC_N6 builds
+# have 2 a unit and use 157 (2 * 79 = 158).
+NTAPS = 105 if d192.N2 == 4 else 157
 CBITS = 18
 FIR_GAIN = d192.FIR_GAIN    # per phase, as the 192k FIR, so the output level matches
 HERE = os.path.dirname(os.path.abspath(__file__))
