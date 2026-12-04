@@ -95,7 +95,7 @@ module hermeslite (
   hermeslite_core #(
     .BOARD        (5                                    ),
     .VERSION_MAJOR    (75                              ),
-    .VERSION_MINOR    (42                               ),
+    .VERSION_MINOR    (43                               ),
     .IP           ({8'd0,8'd0,8'd0,8'd0}                ),
     .MAC          ({8'h00,8'h1c,8'hc0,8'ha2,8'h13,8'hdd}),
     .NR           (12                                   ),
@@ -104,7 +104,7 @@ module hermeslite (
     .UART         (0                                    ),
     .ATU          (0                                    ),
     .FAN          (1                                    ),
-    .PSSYNC       (0                                    ),
+    .PSSYNC       (1                                    ),
     .CW           (0                                    ),
     .ASMII        (1                                    ),
     .HL2LINK      (0                                    ),
