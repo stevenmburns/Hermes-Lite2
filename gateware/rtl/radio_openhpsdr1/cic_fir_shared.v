@@ -264,11 +264,23 @@ module cic_fir_shared #(
 
   generate
     for (g = 0; g < UNITS; g = g + 1) begin : UNIT
+      // The write data is a plain mux on wr_j over constant slices. Written as
+      // fir_in[(g + UNITS*wr_j)*18 +: 18], Quartus builds a multiplier and a
+      // shifter per unit when UNITS is not a power of 2 (12: +2200 LE).
+      wire [17:0] wsel [0:3];
+      genvar j;
+      for (j = 0; j < 4; j = j + 1) begin : WSEL
+        if (j < S) begin : USED
+          assign wsel[j] = fir_in[(g + UNITS*j)*18 +: 18];
+        end else begin : UNUSED
+          assign wsel[j] = 18'd0;
+        end
+      end
       cic_fir_unit #(.S(S), .SHIFT(FIR_SHIFT), .D384(D384)) unit (
         .clock  (clock),
         .wr_en  (wr_run),
         .wr_addr({wr_j, wp}),
-        .wr_data(fir_in[(g + UNITS*wr_j)*18 +: 18]),
+        .wr_data(wsel[wr_j]),
         .raddr  (raddr),
         .coef   (coef_q),
         .fm     (fm),
