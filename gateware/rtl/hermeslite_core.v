@@ -1033,6 +1033,7 @@ sync syncio_cw_on (
 
 control #(
   .VERSION_MAJOR(VERSION_MAJOR),
+  .NT           (NT           ),
   .UART         (UART         ),
   .ATU          (ATU          ),
   .FAN          (FAN          ),
