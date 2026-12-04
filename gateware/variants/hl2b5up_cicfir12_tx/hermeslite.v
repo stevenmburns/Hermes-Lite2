@@ -95,7 +95,7 @@ module hermeslite (
   hermeslite_core #(
     .BOARD        (5                                    ),
     .VERSION_MAJOR    (75                              ),
-    .VERSION_MINOR    (26                               ),
+    .VERSION_MINOR    (27                               ),
     .IP           ({8'd0,8'd0,8'd0,8'd0}                ),
     .MAC          ({8'h00,8'h1c,8'hc0,8'ha2,8'h13,8'hdd}),
     .NR           (12                                   ),
