@@ -124,8 +124,11 @@ class HL2Stream:
         return np.concatenate(chunks) if chunks else np.zeros((0, self.nrx))
 
 
-SWEEP_OFFSETS = [20e3, 35e3, 50e3, 60e3, 70e3, 75e3, 85e3, 100e3, 110e3, 125e3, 140e3,
-                 150e3, 160e3, 175e3, 200e3, 225e3, 250e3, 300e3, 400e3, 600e3]
+# Offsets for 192 ksps; --sweep scales them (and the +10 kHz reference) by rate / 192000.
+# 80-95 kHz are close together so the -3 and -6 dB edges can be interpolated.
+SWEEP_OFFSETS = [20e3, 35e3, 50e3, 60e3, 70e3, 75e3, 80e3, 82.5e3, 85e3, 87.5e3, 90e3, 92.5e3,
+                 95e3, 100e3, 110e3, 125e3, 140e3, 150e3, 160e3, 175e3, 200e3, 225e3, 250e3,
+                 300e3, 400e3, 600e3]
 
 
 def fold(f, rate):
@@ -133,10 +136,10 @@ def fold(f, rate):
     return (f + rate / 2) % rate - rate / 2
 
 
-def design_response_db(offset, chain='cicfir'):
+def design_response_db(offset, chain='cicfir', rate=192000):
     """Design response relative to DC.
-    cicfir (75.13 and later): CIC N=4 R=16, CIC N=4 R=5, 109-tap FIR /5; None if the cic_fir
-    bench's coefficient file is not in this checkout.
+    cicfir (75.13 and later): CIC N=4 R=16, CIC N=4 R=5 (R=10 at 96k, R=20 at 48k from 75.21),
+    FIR /5 from the cic_fir bench's coefficient file; None if that file is not in this checkout.
     cicrx (75.12): CIC N=4 R=16, then CIC N=4 R=25, no FIR."""
     import os
 
@@ -155,8 +158,8 @@ def design_response_db(offset, chain='cicfir'):
     except OSError:
         return None
     k = np.arange(len(h))
-    fir = abs(np.exp(-2j * np.pi * offset / 960e3 * k) @ h) / h.sum()
-    g = stage(offset, 76.8e6, 16, 4) * stage(offset, 4.8e6, 5, 4) * fir
+    fir = abs(np.exp(-2j * np.pi * offset / (5 * rate) * k) @ h) / h.sum()
+    g = stage(offset, 76.8e6, 16, 4) * stage(offset, 4.8e6, int(round(4.8e6 / (5 * rate))), 4) * fir
     return 20 * np.log10(max(g, 1e-30))
 
 
@@ -174,12 +177,25 @@ def level_at(x, rate, f0):
     return lvl, floor
 
 
+def edge(offs, db, level):
+    """First offset where the response falls through level dB, linearly interpolated."""
+    for i in range(1, len(offs)):
+        if db[i - 1] > level >= db[i]:
+            return offs[i - 1] + (offs[i] - offs[i - 1]) * (db[i - 1] - level) / (db[i - 1] - db[i])
+    return None
+
+
 def run_sweep(hl, rf, args, chain):
-    groups = [SWEEP_OFFSETS[i:i + hl.nrx - 1] for i in range(0, len(SWEEP_OFFSETS), hl.nrx - 1)]
-    print(f'\nsweep ({chain} design): receiver 1 at +10 kHz is the reference; level read where the carrier must land')
+    sc = args.rate / 192000
+    ref_off = 10e3 * sc
+    sweep = [o * sc for o in SWEEP_OFFSETS]
+    groups = [sweep[i:i + hl.nrx - 1] for i in range(0, len(sweep), hl.nrx - 1)]
+    print(f'\nsweep ({chain} design, {args.rate / 1e3:.0f} ksps): receiver 1 at +{ref_off / 1e3:g} kHz is the '
+          'reference; level read where the carrier must land')
     print('  offset kHz  lands at kHz   level dBc   design dBc   floor dBc/bin')
+    meas, des = [], []
     for g in groups:
-        offsets = [10e3] + g
+        offsets = [ref_off] + g
         hl.set_freqs([rf - o for o in offsets] + [rf - 10e3] * (hl.nrx - len(offsets)))
         hl.dropped = hl.overload = 0
         x = hl.capture(args.seconds, args.settle)
@@ -187,16 +203,26 @@ def run_sweep(hl, rf, args, chain):
             print('  not enough data'); return
         # The generator's frequency error moves every receiver's carrier by the same amount:
         # find it on the reference (strongest bin within 2 kHz of +10 kHz) and apply it to all.
-        _, fpk, _ = measure(x[:, 0], args.rate, 10e3)
-        err = fpk - 10e3 if abs(fpk - 10e3) < 2000 else 0.0
-        ref, _ = level_at(x[:, 0], args.rate, 10e3 + err)
+        _, fpk, _ = measure(x[:, 0], args.rate, ref_off)
+        err = fpk - ref_off if abs(fpk - ref_off) < 2000 * sc else 0.0
+        ref, _ = level_at(x[:, 0], args.rate, ref_off + err)
         for k, o in enumerate(g, start=1):
             lvl, fl = level_at(x[:, k], args.rate, fold(o + err, args.rate))
-            d = design_response_db(o, chain)
-            dtxt = f'{d - design_response_db(10e3, chain):10.1f}' if d is not None else '         -'
+            d = design_response_db(o, chain, args.rate)
+            if d is not None:
+                d -= design_response_db(ref_off, chain, args.rate)
+            meas.append((o, lvl - ref)); des.append(d)
+            dtxt = f'{d:10.1f}' if d is not None else '         -'
             print(f'  {o / 1e3:10.1f}  {fold(o, args.rate) / 1e3:+12.1f}  {lvl - ref:10.1f}   {dtxt}   {fl - ref:13.1f}')
         print(f'  (reference {ref:.1f} dBFS, carrier {err:+.0f} Hz off; {hl.dropped} dropped packets, '
               f'{hl.overload} ADC overload flags)')
+    o = [m[0] for m in meas]
+    for lv in (-1, -3, -6):
+        e = edge(o, [m[1] for m in meas], lv)
+        ed = edge(o, des, lv) if None not in des else None
+        print(f'  {lv:+d} dB edge: measured {e / 1e3 if e else float("nan"):.2f} kHz'
+              + (f', design {ed / 1e3:.2f} kHz' if ed else '')
+              + (f' (bandwidth {2 * e / 1e3:.1f} kHz)' if e else ''))
 
 
 def measure(x, rate, expect_hz):
