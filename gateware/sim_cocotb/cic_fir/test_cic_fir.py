@@ -31,7 +31,6 @@ RSEL = model.RATE_RSEL[RATE]
 R = model.RSEL_R[RSEL]
 HOLD = 2 * 12 + 6
 UNITS = (NS + 2) // 3
-ACTIVE = 2 * UNITS if RATE == 3 else NS  # streams with data (384k: the first 2*UNITS)
 FS1 = 4.8e6
 OLD_GAIN = 64 * 25**4 / 2**19
 
@@ -146,7 +145,7 @@ async def run(dut, X, label, rates=None, skip=0, n_out=None, gap_set=None):
                   label, n, NS, bad, nonzero, c0, q, off, (ri - 2) if rates is not None else 0,
                   sorted(set(gaps)),
                   min(holds), max(holds))
-    assert nonzero > n * ACTIVE // 2, "output mostly zero: not exercised"
+    assert nonzero > n * NS // 2, "output mostly zero: not exercised"
     assert bad == 0
     if gap_set is None:
         gap_set = {160, 240} if RATE == 3 else {80 * R}
@@ -282,7 +281,7 @@ async def test_rate_switch(dut):
               n_out=n_out, gap_set=set(range(400, 1601)))
 
 
-# 384k: eight receivers, so eight tones a run (receivers 5-8 are FIR slot 1).
+# 384k: twelve receivers, so twelve tones a run (receivers 5-8 are FIR slot 1, 9-12 slot 2).
 # Output bins are 375 Hz. Passband tones (two at the band edges), FIR stopband
 # images, and the second CIC's images from 800 and 1040 kHz onto -160 and
 # +80 kHz, which no FIR can remove (design384.py: -56 and -83 dBc).
@@ -290,7 +289,9 @@ async def test_rate_switch(dut):
 TONES_384 = [(20.25e3, 1 << 16), (159.75e3, 1 << 16), (249.75e3, (1 << 17) - 1),
              (800.25e3, (1 << 17) - 1),
              (-80.25e3, 1 << 16), (-159.75e3, 1 << 16), (380.25e3, (1 << 17) - 1),
-             (1040.25e3, (1 << 17) - 1)]
+             (1040.25e3, (1 << 17) - 1),
+             (0.75e3, 1 << 16), (120.75e3, 1 << 16), (-140.25e3, 1 << 16),
+             (-1100.25e3, (1 << 17) - 1)]
 
 
 async def tones_384(dut):
@@ -331,7 +332,7 @@ async def tones_384(dut):
 @cocotb.test()
 async def test_rate_switch_384(dut):
     """192k, 384k, 48k, 384k, 192k on random input: every output must match the model,
-    including receivers 9-12 reading zero at 384k."""
+    with all receivers live at 384k."""
     rng = np.random.default_rng(4)
     seg = [(2, 25 * 150), (3, 25 * 150), (0, 100 * 120), (3, 25 * 150), (2, 25 * 150)]
     rates = np.concatenate([np.full(nf, r) for r, nf in seg])

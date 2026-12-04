@@ -89,9 +89,8 @@ def chain(x, c0, fir_phase, rsel_req=0):
 # ---------------------------------------------------------------- 384 ksps
 # rx_rate 3 keeps the second CIC at R=5 and switches the FIR to x2/5 (design384.py).
 # The FIR mode is taken from rx_rate when the 5th CIC output of a group is
-# written (d == 4 below), where both modes start a run. In 384 mode each unit
-# serves its first two streams: streams 0..2*UNITS-1 (UNITS = ceil(NS/3)), and
-# the others read zero.
+# written (d == 4 below), where both modes start a run. Every stream runs in
+# both modes.
 UNITS_S = 3
 
 
@@ -134,7 +133,6 @@ def fir_mixed(z, d0, fm_req, ns=None):
     Returns (outputs streams x runs, runs)."""
     z = np.atleast_2d(np.asarray(z, dtype=np.int64))
     ns = z.shape[0] if ns is None else ns
-    units = (ns + UNITS_S - 1) // UNITS_S
     h1, s1 = load_coefs()
     h4, s4 = load_coefs384()
     runs = fir_runs(z.shape[1], d0, fm_req)
@@ -148,8 +146,6 @@ def fir_mixed(z, d0, fm_req, ns=None):
         win = zp[:, i + 256 - np.arange(len(h))]        # z[i - m]
         acc = win @ h
         y = sat24(acc, sh)
-        if fm:
-            y[2 * units:] = 0
         out[:, r] = y
     return out, runs
 

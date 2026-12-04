@@ -6,16 +6,16 @@ Chain (76.8 MHz ADC clock):
 cic_s1 and the second CIC are unchanged from 192 ksps. The FIR is a prototype
 lowpass at 1.92 MHz (the 960 kHz stream with a zero between samples), kept at
 every 5th point. Output n sits at virtual index 5n, so it uses prototype taps
-of one parity: even taps for even n, odd taps for odd n. With NTAPS = 157 that
-is 79 or 78 multiplies an output (the odd phase padded to 79), and outputs come
-2 or 3 CIC outputs apart (160 or 240 clocks), so one FIR unit serves two
-streams in 158 clocks. Eight units give 16 streams: 8 receivers.
+of one parity: even taps for even n, odd taps for odd n. With NTAPS = 105 that
+is 53 or 52 multiplies an output (the odd phase padded to 53), and outputs come
+2 or 3 CIC outputs apart (160 or 240 clocks), so one FIR unit serves its three
+streams in 159 clocks. Eight units give 24 streams: all 12 receivers.
 
-Why 157 and not more: from about 80 kHz out the second CIC's image from
+Why 105 and not more: from about 80 kHz out the second CIC's image from
 960 kHz - f sets the rejection, and no FIR can remove it. 245 taps (one stream
 a unit) gives the same worst image to +-160 kHz (-83/-68/-56 dBc at 80/120/160
-kHz); 157 gives up only the last 10 kHz (-44 against -53 dBc at 170 kHz) and a
--1 dB edge of 174 against 178 kHz.
+kHz); 105 gives up only the band edge: -1 dB at 169 against 178 kHz, 0.14 dB
+droop at 160 kHz, -34 against -53 dBc at 170 kHz.
 
   .venv/bin/python design384.py                 # FP = 160 kHz
   .venv/bin/python design384.py --fp 140e3
@@ -38,7 +38,7 @@ FS_CIC2 = 960e3
 L, M = 2, 5
 FS_V = FS_CIC2 * L          # 1.92 MHz virtual rate
 FS_OUT = FS_V / M           # 384 kHz
-NTAPS = 157
+NTAPS = 105
 CBITS = 18
 FIR_GAIN = d192.FIR_GAIN    # per phase, as the 192k FIR, so the output level matches
 HERE = os.path.dirname(os.path.abspath(__file__))
