@@ -107,7 +107,7 @@ class HL2Stream:
 
     def capture(self, seconds, settle):
         """Run for settle + seconds, keep TX packets flowing, return samples (n x nrx)."""
-        chunks, t0 = [], time.monotonic()
+        chunks, raw, t0 = [], [], time.monotonic()
         sent = 0
         while True:
             now = time.monotonic() - t0
@@ -119,8 +119,12 @@ class HL2Stream:
             while r:
                 pkt, _ = self.sock.recvfrom(2048)
                 if now >= settle:
-                    self.parse(pkt, chunks)
+                    raw.append(pkt)
                 r, _, _ = select.select([self.sock], [], [], 0)
+        # Decode after the capture: unpacking each packet as it arrives cannot keep up with
+        # 8 or more receivers at 384 ksps (19,200+ packets/s), and the radio then stops.
+        for pkt in raw:
+            self.parse(pkt, chunks)
         return np.concatenate(chunks) if chunks else np.zeros((0, self.nrx))
 
 
@@ -134,6 +138,12 @@ SWEEP_OFFSETS = [20e3, 35e3, 50e3, 60e3, 70e3, 75e3, 80e3, 82.5e3, 85e3, 87.5e3,
 def fold(f, rate):
     """Where an offset f appears in a complex stream sampled at rate."""
     return (f + rate / 2) % rate - rate / 2
+
+
+def lands(f, rate):
+    """Where an offset f lands in the output. At 384 ksps the second CIC's 960 kHz output folds
+    first (960 kHz is not a multiple of 384 kHz); below it, 5 x rate is, so one fold is enough."""
+    return fold(fold(f, 960e3), rate) if rate == 384000 else fold(f, rate)
 
 
 def design_response_db(offset, chain='cicfir', rate=192000):
@@ -218,13 +228,13 @@ def run_sweep(hl, rf, args, chain):
         err = fpk - ref_off if abs(fpk - ref_off) < 2000 * sc else 0.0
         ref, _ = level_at(x[:, 0], args.rate, ref_off + err)
         for k, o in enumerate(g, start=1):
-            lvl, fl = level_at(x[:, k], args.rate, fold(o + err, args.rate))
+            lvl, fl = level_at(x[:, k], args.rate, lands(o + err, args.rate))
             d = design_response_db(o, chain, args.rate)
             if d is not None:
                 d -= design_response_db(ref_off, chain, args.rate)
             meas.append((o, lvl - ref)); des.append(d)
             dtxt = f'{d:10.1f}' if d is not None else '         -'
-            print(f'  {o / 1e3:10.1f}  {fold(o, args.rate) / 1e3:+12.1f}  {lvl - ref:10.1f}   {dtxt}   {fl - ref:13.1f}')
+            print(f'  {o / 1e3:10.1f}  {lands(o, args.rate) / 1e3:+12.1f}  {lvl - ref:10.1f}   {dtxt}   {fl - ref:13.1f}')
         print(f'  (reference {ref:.1f} dBFS, carrier {err:+.0f} Hz off; {hl.dropped} dropped packets, '
               f'{hl.overload} ADC overload flags)')
     o = [m[0] for m in meas]
