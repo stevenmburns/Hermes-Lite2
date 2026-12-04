@@ -140,6 +140,9 @@ def design_response_db(offset, chain='cicfir', rate=192000):
     """Design response relative to DC.
     cicfir (75.13 and later): CIC N=4 R=16, CIC N=4 R=5 (R=10 at 96k, R=20 at 48k from 75.21),
     FIR /5 from the cic_fir bench's coefficient file; None if that file is not in this checkout.
+    cicfir6 (75.40-75.49, receive-only): the second CIC is N=6, its FIR from coefs_n6.txt, and at
+    384 ksps the x2/5 FIR (coefs384_n6.txt, a prototype at 1.92 MHz) at the carrier's place in
+    the 960 kHz stream.
     cicrx (75.12): CIC N=4 R=16, then CIC N=4 R=25, no FIR."""
     import os
 
@@ -149,8 +152,10 @@ def design_response_db(offset, chain='cicfir', rate=192000):
     if chain == 'cicrx':
         g = stage(offset, 76.8e6, 16, 4) * stage(offset, 4.8e6, 25, 4)
         return 20 * np.log10(max(g, 1e-30))
+    n2 = 6 if chain == 'cicfir6' else 4
+    name = ('coefs384' if rate == 384000 else 'coefs') + ('_n6' if n2 == 6 else '') + '.txt'
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'gateware',
-                        'sim_cocotb', 'cic_fir', 'coefs.txt')
+                        'sim_cocotb', 'cic_fir', name)
     try:
         with open(path) as fp:
             fp.readline()
@@ -158,8 +163,14 @@ def design_response_db(offset, chain='cicfir', rate=192000):
     except OSError:
         return None
     k = np.arange(len(h))
-    fir = abs(np.exp(-2j * np.pi * offset / (5 * rate) * k) @ h) / h.sum()
-    g = stage(offset, 76.8e6, 16, 4) * stage(offset, 4.8e6, int(round(4.8e6 / (5 * rate))), 4) * fir
+    if rate == 384000:
+        v = fold(offset, 960e3)                  # the carrier in the second CIC's 960 kHz output
+        fir = abs(np.exp(-2j * np.pi * v / 1.92e6 * k) @ h) / h.sum()
+        r2 = 5
+    else:
+        fir = abs(np.exp(-2j * np.pi * offset / (5 * rate) * k) @ h) / h.sum()
+        r2 = int(round(4.8e6 / (5 * rate)))
+    g = stage(offset, 76.8e6, 16, 4) * stage(offset, 4.8e6, r2, n2) * fir
     return 20 * np.log10(max(g, 1e-30))
 
 
@@ -298,7 +309,9 @@ def main():
     try:
         if args.sweep:
             # 75.12 is the CIC-only cicrx build; later 12-receiver builds have the FIR.
-            chain = 'cicrx' if str(r.gateware) in ('75.12', '75.11', '75.10') else 'cicfir'
+            gw = str(r.gateware)
+            chain = ('cicrx' if gw in ('75.12', '75.11', '75.10')
+                     else 'cicfir6' if gw.startswith('75.4') else 'cicfir')
             run_sweep(hl, args.freq, args, chain)
             return
         run_pass('same (all receivers 10 kHz below the carrier)', hl, args.freq, [10000.0] * nrx, args)
