@@ -131,7 +131,10 @@ async def run(dut, X, label, rates=None, skip=0, n_out=None, gap_set=None):
         np.save(f"dump_{label.replace(' ', '_')}_X.npy", X)
         np.save(f"dump_{label.replace(' ', '_')}_got.npy", got)
     hits = align(X, got, req_options, skip)
-    assert len(hits) == 1, f"{label}: expected one alignment, found {hits}"
+    # The RTL samples the requested rate only when a decimation cycle ends, so
+    # schedule shifts that land on the same boundary give the same output; the
+    # phases and offset must still be unique.
+    assert len({h[:3] for h in hits}) == 1, f"{label}: expected one alignment, found {hits}"
     c0, q, off, ri, a, b, n = hits[0]
     m_all = model.cic2(X, c0, req_options[ri])
     bad = 0
