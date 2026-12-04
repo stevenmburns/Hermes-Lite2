@@ -1,5 +1,6 @@
 """Bit-exact model of cic_fir_shared: second CIC (N=4, R=5/10/20, pruned) and the /5 FIR.
-At R=5 it gives exactly the old 28-bit R=5 design's output.
+At R=5 it gives exactly the old 28-bit R=5 design's output. With CIC_N=6 in the
+environment it models the CIC_N6 build (6th-order second CIC, its own FIR).
 
 x is the cic_s1 output sequence of one stream (one value per 4.8 MHz frame), or
 an array of streams (streams x frames). The RTL starts at R=5 and takes the
@@ -13,13 +14,22 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RSEL_R = {0: 5, 1: 10, 2: 20}
-RSEL_SHIFT = {0: 8, 1: 4, 2: 0}
 RATE_RSEL = {0: 2, 1: 1, 2: 0, 3: 0}          # rx_rate -> rsel
-M36, M31, M28 = (1 << 36) - 1, (1 << 31) - 1, (1 << 28) - 1
+N2 = int(os.environ.get('CIC_N', '4'))
+SUFFIX = '' if N2 == 4 else '_n6'
+# Per order: input shift per rsel (R^N * 2^shift is the same at every rate), the
+# integrators' kept widths (each keeps the frame's top bits) and the low bits each
+# integrator drops from the one before it, the comb width, and the output
+# rounding shift. See cic_r5_lane / cic_r5_lane6.
+CIC = {
+    4: dict(shift={0: 8, 1: 4, 2: 0}, iw=[36, 31, 28, 28], drop=[5, 3, 0], cw=28, osh=10),
+    6: dict(shift={0: 12, 1: 6, 2: 0}, iw=[44, 38, 34, 31, 28, 25], drop=[6, 4, 3, 3, 3], cw=25, osh=7),
+}[N2]
+RSEL_SHIFT = CIC['shift']
 
 
 def load_coefs():
-    with open(os.path.join(HERE, 'coefs.txt')) as fp:
+    with open(os.path.join(HERE, f'coefs{SUFFIX}.txt')) as fp:
         shift = int(fp.readline().split()[2])
         h = np.array([int(l) for l in fp if l.strip()], dtype=np.int64)
     return h, shift
@@ -53,22 +63,23 @@ def cic2(x, c0, rsel_req=0, rsel0=0):
     x = np.atleast_2d(np.asarray(x, dtype=np.int64))
     n = x.shape[1]
     rs, dec = schedule(n, rsel_req, c0, rsel0)
-    z = np.zeros(x.shape[0], dtype=np.int64)
-    i1, i2, i3, i4 = z.copy(), z.copy(), z.copy(), z.copy()
+    iw, drop, cw = CIC['iw'], CIC['drop'], CIC['cw']
+    m = [(1 << w) - 1 for w in iw]
+    i = [np.zeros(x.shape[0], dtype=np.int64) for _ in iw]
     c = []
     for t in range(n):
-        xs = (x[:, t] << RSEL_SHIFT[int(rs[t])]) & M36
+        xs = (x[:, t] << RSEL_SHIFT[int(rs[t])]) & m[0]
         # every integrator adds the old value of the one before it, less the
-        # low bits it does not keep (frame bits [35:0], [35:5], [35:8], [35:8])
-        i1, i2, i3, i4 = ((i1 + xs) & M36, (i2 + (i1 >> 5)) & M31,
-                          (i3 + (i2 >> 3)) & M28, (i4 + i3) & M28)
+        # low bits it does not keep (N=4: frame bits [35:0], [35:5], [35:8], [35:8])
+        i = [(i[0] + xs) & m[0]] + [(i[k] + (i[k - 1] >> drop[k - 1])) & m[k] for k in range(1, len(iw))]
         if dec[t]:
-            c.append(i4.copy())
+            c.append(i[-1].copy())
     v = np.array(c, dtype=np.int64).T            # streams x outputs
-    for _ in range(4):
-        v = (v - np.concatenate((np.zeros((v.shape[0], 1), dtype=np.int64), v[:, :-1]), axis=1)) & M28
-    d = wrap(v, 28)
-    out = (d + 512) >> 10
+    mc = (1 << cw) - 1
+    for _ in range(N2):
+        v = (v - np.concatenate((np.zeros((v.shape[0], 1), dtype=np.int64), v[:, :-1]), axis=1)) & mc
+    d = wrap(v, cw)
+    out = (d + (1 << (CIC['osh'] - 1))) >> CIC['osh']
     return out[0] if one else out
 
 
@@ -95,7 +106,7 @@ UNITS_S = 3
 
 
 def load_coefs384():
-    with open(os.path.join(HERE, 'coefs384.txt')) as fp:
+    with open(os.path.join(HERE, f'coefs384{SUFFIX}.txt')) as fp:
         shift = int(fp.readline().split()[2])
         h = np.array([int(l) for l in fp if l.strip()], dtype=np.int64)
     return h, shift
@@ -151,8 +162,9 @@ def fir_mixed(z, d0, fm_req, ns=None):
 
 
 # The FIR takes its mode when a CIC output is written, after the lane's comb run:
-# for 12 streams a lane that ends 4 frames after the frame that closed the cycle.
-FM_LAG = 4
+# for 12 streams a lane that ends 4 frames after the frame that closed the cycle
+# (N=6: the comb run is 72 clocks, not 60, and ends in the 5th).
+FM_LAG = 4 if N2 == 4 else 5
 
 
 def chain_all(X, c0, d0, rates, ns=None, fm_lag=FM_LAG):

@@ -77,6 +77,8 @@ module cic_fir_shared #(
   //------------------------------------------------------------- second CIC
   // A lane takes at most 12 streams: its comb run (5 clocks a stream, from
   // phase L + 2) must end before the next decimation frame, 80 clocks later.
+  // CIC_N6 builds use cic_r5_lane6 (N=6, 6 clocks a stream: 72 clocks) and
+  // their own FIR coefficients (cic_fir_coefs_n6.vh, cic_fir_crom_n6.vh).
   localparam LANES = (NS + 11) / 12;
   localparam L     = (NS + LANES - 1) / LANES;
 
@@ -113,7 +115,11 @@ module cic_fir_shared #(
     for (g = 0; g < LANES; g = g + 1) begin : LANE
       localparam FIRST = g * L;
       localparam COUNT = (NS - FIRST < L) ? NS - FIRST : L;
+`ifdef CIC_N6
+      cic_r5_lane6 #(.L(COUNT)) lane (
+`else
       cic_r5_lane #(.L(COUNT)) lane (
+`endif
         .clock    (clock),
         .ph       (ph),
         .dec_frame(dec_frame),
@@ -126,7 +132,11 @@ module cic_fir_shared #(
   endgenerate
 
   //-------------------------------------------------------------------- FIR
+`ifdef CIC_N6
+  `include "cic_fir_coefs_n6.vh"
+`else
   `include "cic_fir_coefs.vh"
+`endif
 
   localparam S     = 3;                          // streams per FIR unit
   localparam UNITS = (NS + S - 1) / S;
@@ -134,7 +144,11 @@ module cic_fir_shared #(
 
   // Coefficients for both modes in one M9K: the /5 FIR at 0.., the x2/5 FIR at 256..
   (* romstyle = "M9K" *) reg [17:0] crom [0:511];
+`ifdef CIC_N6
+  `include "cic_fir_crom_n6.vh"
+`else
   `include "cic_fir_crom.vh"
+`endif
   // The x2/5 FIR has a smaller shift; its products are scaled up to FIR_SHIFT.
   localparam D384 = FIR_SHIFT - FIR384_SHIFT;
 
@@ -479,6 +493,183 @@ module cic_r5_lane #(
     if (d4_v) begin
       out_data[d4_s*18 +: 18] <= drnd[27:10];
       if (d4_s == L - 1) done <= 1'b1;
+    end
+  end
+
+endmodule
+
+
+// CIC_N6: one lane of the shared second CIC with N=6, R=5/10/20, pruned to an
+// 18-bit output. Same scheme as cic_r5_lane, two more stages.
+//
+// Widths. R=20 needs 18 + 6*log2(20) = 44 bits. The input is shifted left by
+// 12, 6 or 0 bits for R = 5, 10, 20, so R^6 * 2^shift is 5^6 * 2^12 at every
+// rate and the value always fills the same 44-bit frame (|x| * 5^6 * 2^12 <
+// 2^43). Hogenauer for R=20 and an 18-bit output allows integrators of 42, 38,
+// 34, 31, 28 and 25 bits and combs of 24..20; the first integrator keeps all
+// 44 (its truncation would reach DC), the others keep frame bits [43:6],
+// [43:10], [43:13], [43:16], [43:19], and the combs work on [43:19] (25 bits).
+// The output is frame bits [43:26], rounded: x * 5^6 / 2^14 (0.954 x, against
+// 0.610 x for N=4; the N=6 FIR's gain makes up the difference).
+//
+// Combs. Six combs at one clock each would take 7 clocks a stream with the new
+// last integrator read from the comb memory too (84 > 80 at R=5), and its
+// writes share the comb memory's one write port. So the new last integrator
+// goes to its own small memory (bank) when the integrators update, and each
+// stream's comb run takes 6 clocks: 72 for 12 streams, from phase L + 2. Stream
+// s reads bank[s] at clock 14 + 6s of the decimation frame, before the next
+// decimation frame rewrites it at clock 81 + s.
+module cic_r5_lane6 #(
+  parameter L = 12                        // streams in this lane, 1..12
+) (
+  input                     clock,
+  input       [3:0]         ph,
+  input                     dec_frame,
+  input       [1:0]         rsel,         // 0 R=5, 1 R=10, 2 R=20
+  input       [L*18-1:0]    in_data,
+  output reg  [L*18-1:0]    out_data = {L*18{1'b0}},
+  output reg                done = 1'b0
+);
+
+  localparam AW = (L > 8) ? 4 : (L > 4) ? 3 : (L > 2) ? 2 : 1;
+
+  //--------------------------------------------------------------- integrators
+  // Word: {i6 [43:19], i5 [43:16], i4 [43:13], i3 [43:10], i2 [43:6], i1 [43:0]}:
+  // 25+28+31+34+38+44 = 200 bits.
+  (* ramstyle = "M9K" *) reg [199:0] imem [0:(1<<AW)-1];
+  reg [199:0] iq = 200'd0;
+  integer k;
+  initial for (k = 0; k < (1 << AW); k = k + 1) imem[k] = 200'd0;
+
+  wire          rd_slot = (ph < L);
+  wire [AW-1:0] rd_idx  = ph[AW-1:0];
+
+  reg               upd = 1'b0;
+  reg [AW-1:0]      upd_idx = {AW{1'b0}};
+  reg signed [17:0] x = 18'sd0;
+  reg               upd_dec = 1'b0;
+
+  wire [17:0] in_w [0:(1<<AW)-1];
+  genvar g;
+  generate
+    for (g = 0; g < (1 << AW); g = g + 1) begin: IN_SEL
+      if (g < L) begin: USED
+        assign in_w[g] = in_data[g*18 +: 18];
+      end else begin: UNUSED
+        assign in_w[g] = 18'd0;          // never written back: upd is low
+      end
+    end
+  endgenerate
+
+  always @(posedge clock) begin
+    iq      <= imem[rd_idx];
+    upd     <= rd_slot;
+    upd_idx <= rd_idx;
+    upd_dec <= dec_frame;
+    x       <= in_w[rd_idx];
+  end
+
+  wire [43:0] i1 = iq[43:0];
+  wire [37:0] i2 = iq[81:44];
+  wire [33:0] i3 = iq[115:82];
+  wire [30:0] i4 = iq[146:116];
+  wire [27:0] i5 = iq[174:147];
+  wire [24:0] i6 = iq[199:175];
+
+  // The input in the 44-bit frame: x * 2^12, 2^6 or 2^0 for R = 5, 10, 20.
+  wire [43:0] xs = (rsel == 2'd2) ? {{26{x[17]}}, x}
+                 : (rsel == 2'd1) ? {{20{x[17]}}, x, 6'd0}
+                 :                  {{14{x[17]}}, x, 12'd0};
+
+  // All six adds use old values; each takes the one before it without the
+  // bits it does not keep.
+  wire [43:0] i1n = i1 + xs;
+  wire [37:0] i2n = i2 + i1[43:6];
+  wire [33:0] i3n = i3 + i2[37:4];
+  wire [30:0] i4n = i4 + i3[33:3];
+  wire [27:0] i5n = i5 + i4[30:3];
+  wire [24:0] i6n = i6 + i5[27:3];
+
+  always @(posedge clock) begin
+    if (upd) imem[upd_idx] <= {i6n, i5n, i4n, i3n, i2n, i1n};
+  end
+
+  // The new last integrator of each stream, written in the decimation frame.
+  (* ramstyle = "M9K" *) reg [24:0] bank [0:(1<<AW)-1];
+  initial for (k = 0; k < (1 << AW); k = k + 1) bank[k] = 25'd0;
+  always @(posedge clock) begin
+    if (upd && upd_dec) bank[upd_idx] <= i6n;
+  end
+
+  //--------------------------------------------------------------------- combs
+  // Address {stream, stage}: stage k = 1..6 holds comb k's previous input.
+  // Run step ck = 0..5 is comb ck + 1; comb 1 takes bank[stream], each later
+  // comb the new output of the one before it: (1 - z^-1)^6 with no delay.
+  (* ramstyle = "M9K" *) reg [24:0] cmem [0:(1<<(AW+3))-1];
+  reg [24:0] cq = 25'd0;
+  reg [24:0] bq = 25'd0;
+  initial for (k = 0; k < (1 << (AW + 3)); k = k + 1) cmem[k] = 25'd0;
+
+  reg          crun = 1'b0;
+  reg [AW-1:0] cs = {AW{1'b0}};
+  reg [2:0]    ck = 3'd0;
+  reg          cv = 1'b0;
+  reg [AW-1:0] cs_d = {AW{1'b0}};
+  reg [2:0]    ck_d = 3'd0;
+  reg [24:0]   carry = 25'd0;
+
+  wire cstart = dec_frame && (ph == L + 1) && !crun;
+  wire clast  = crun && (cs == L - 1) && (ck == 3'd5);
+
+  always @(posedge clock) begin
+    if (cstart) begin
+      crun <= 1'b1;
+      cs   <= {AW{1'b0}};
+      ck   <= 3'd0;
+    end else if (crun) begin
+      if (ck == 3'd5) begin
+        ck <= 3'd0;
+        cs <= cs + 1'b1;
+      end else begin
+        ck <= ck + 3'd1;
+      end
+      if (clast) crun <= 1'b0;
+    end
+    cq   <= cmem[{cs, ck + 3'd1}];
+    bq   <= bank[cs];
+    cv   <= crun;
+    cs_d <= cs;
+    ck_d <= ck;
+  end
+
+  wire [24:0] cin  = (ck_d == 3'd0) ? bq : carry;
+  wire [24:0] diff = cin - cq;
+
+  always @(posedge clock) begin
+    if (cv) cmem[{cs_d, ck_d + 3'd1}] <= cin;
+  end
+
+  // The last comb's output (frame bits [43:19]) is registered, then rounded
+  // to frame bits [43:26]: |x * 5^6 * 2^12| < 2^43, so |d6| < 2^24 and the
+  // result fits after >> 7.
+  reg [24:0]   d6 = 25'd0;
+  reg [AW-1:0] d6_s = {AW{1'b0}};
+  reg          d6_v = 1'b0;
+  wire signed [24:0] drnd = $signed(d6) + 25'sd64;
+
+  always @(posedge clock) begin
+    done <= 1'b0;
+    d6_v <= cv && ck_d == 3'd5;
+    if (cv) begin
+      carry <= diff;
+      if (ck_d == 3'd5) begin
+        d6   <= diff;
+        d6_s <= cs_d;
+      end
+    end
+    if (d6_v) begin
+      out_data[d6_s*18 +: 18] <= drnd[24:7];
+      if (d6_s == L - 1) done <= 1'b1;
     end
   end
 

@@ -45,7 +45,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def cic_chain(f):
-    return d192.cic(f, 16, 4, FS_ADC) * d192.cic(f, 5, 4, FS_ADC / 16)
+    return d192.cic_chain(f)
 
 
 def design(fp, weight=1000, comp=True):
@@ -155,14 +155,14 @@ def main():
     print(f'second-CIC image from {(FS_CIC2 - args.fp)/1e3:.0f} kHz onto the {args.fp/1e3:.0f} kHz edge: '
           f'{cic_only:.1f} dB (no FIR can remove it)')
     if args.write:
-        with open(os.path.join(HERE, 'coefs384.txt'), 'w') as fp:
+        with open(os.path.join(HERE, f'coefs384{d192.SUFFIX}.txt'), 'w') as fp:
             fp.write(f'# shift {sh}\n')
             fp.writelines(f'{int(c)}\n' for c in hq)
         write_crom(hq, sh, args.fp)
-        print('wrote coefs384.txt and', os.path.relpath(CROM))
+        print(f'wrote coefs384{d192.SUFFIX}.txt and', os.path.relpath(CROM))
 
 
-CROM = os.path.join(HERE, '..', '..', 'rtl', 'radio_openhpsdr1', 'cic_fir_crom.vh')
+CROM = os.path.join(HERE, '..', '..', 'rtl', 'radio_openhpsdr1', f'cic_fir_crom{d192.SUFFIX}.vh')
 
 
 def write_crom(hq, sh, fp_hz):

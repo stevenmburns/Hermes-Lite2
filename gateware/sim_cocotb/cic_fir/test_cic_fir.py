@@ -180,7 +180,7 @@ def worst_case_pattern():
     if RATE == 3:                              # the even-tap phase, the larger sum|g|
         h = model.load_coefs384()[0][::2]
     c = np.ones(R)
-    for _ in range(3):
+    for _ in range(model.N2 - 1):
         c = np.convolve(c, np.ones(R))
     up = np.zeros(len(h) * R - (R - 1))
     up[::R] = h
@@ -252,7 +252,7 @@ async def test_tones(dut):
         worst = 20 * np.log10(spur.max() + 1e-20)
         if passband:
             f = fk * 1e3
-            pred = design.cic(f, R, 4, FS1) * abs(np.exp(-2j * np.pi * f / fin * n) @ hq) / 2**sh / design.FIR_GAIN
+            pred = design.cic(f, R, model.N2, FS1) * abs(np.exp(-2j * np.pi * f / fin * n) @ hq) / 2**sh / design.FIR_GAIN
             pred_db = 20 * np.log10(pred)
             dut._log.info(f"pass  {fk:9.4f} kHz: {lvl:+8.3f} dB (design {pred_db:+.3f}), largest other bin {worst:7.1f} dB")
             if abs(lvl - pred_db) >= 0.02:
@@ -264,7 +264,13 @@ async def test_tones(dut):
             if lvl >= -80:
                 failures.append(f"image of {fk} kHz at {lvl:.1f} dBc")
             if Z[k] == 0:
-                failures.append(f"image of {fk} kHz is exactly zero: measured nothing")
+                # N=6: an image can fall below the output's LSB (about -136 dBc
+                # here), and the stream reads exactly zero. Accept that only if
+                # the stream was driven; a zero from an undriven stream measured nothing.
+                if not np.any(X[2 * c]):
+                    failures.append(f"image of {fk} kHz is exactly zero: measured nothing")
+                else:
+                    dut._log.info(f"image {fk:9.4f} kHz: output exactly zero, below the output LSB")
     assert not failures, "; ".join(failures)
 
 
@@ -317,11 +323,17 @@ async def tones_384(dut):
         # tone's place in the 960 kHz stream and its copy 960 kHz up.
         gz = d4.fold(f, d4.FS_CIC2)
         v = np.array([gz, gz + d4.FS_CIC2])
-        g = design.cic(f, 5, 4, FS1) * d4.fir_resp(hq, sh, v, d4.FS_V, d4.FIR_GAIN * d4.L)
+        g = design.cic(f, 5, model.N2, FS1) * d4.fir_resp(hq, sh, v, d4.FS_V, d4.FIR_GAIN * d4.L)
         pred = 20 * np.log10(g.max())
         fo_pred = d4.fold(v[int(np.argmax(g))], 384e3)
         dut._log.info(f"tone {f/1e3:8.3f} kHz -> {fo/1e3:+8.3f} kHz {lvl:+8.2f} dB "
                       f"(design {fo_pred/1e3:+8.3f} kHz {pred:+8.2f} dB)")
+        # Below about -95 dBc an image is within a few LSB of the second CIC's
+        # 18-bit output (N=6 puts some there), so its level is rounding, not
+        # filter: it must only stay below -90 dBc, and may read exactly zero.
+        deep = pred < -95
+        if deep and (lvl < -90 or not np.any(y[:, 2 * c])):
+            continue
         if abs(fo - fo_pred) > 1:
             failures.append(f"{f} Hz landed at {fo} Hz, design {fo_pred}")
         if abs(lvl - pred) > (0.05 if pred > -3 else 1.5):
