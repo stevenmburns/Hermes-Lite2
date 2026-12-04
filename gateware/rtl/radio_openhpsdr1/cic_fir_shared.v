@@ -1,9 +1,13 @@
 // Second CIC stage and a decimate-by-5 FIR for the cicfir receiver chain,
 // shared by NS I/Q streams with all state in block RAM. receiver_ciconly.v
 // with CIC_SHARED feeds it cic_s1's 4.8 MHz output, and it returns 24-bit
-// samples at 192, 96 or 48 ksps, chosen by `rate` (radio.v's rx_rate).
+// samples at 384, 192, 96 or 48 ksps, chosen by `rate` (radio.v's rx_rate).
 //
 //   cic_s1 (R=16, per receiver) -> CIC N=4 R=5/10/20 -> FIR /5 -> 192/96/48 kHz
+//                                  CIC N=4 R=5       -> FIR x2/5 -> 384 kHz
+//
+// 384 ksps serves only streams 0..UNITS-1 (8 of 24: receivers 1-4); the
+// others read zero. See "384 mode" below.
 //
 // cic_s2_shared's R=25 CIC alone leaves about +-35 kHz free of aliases. Here
 // the CIC decimates only to 5x the output rate, where its images fall far from
@@ -39,9 +43,22 @@
 // lockstep and share one coefficient table. Every 5th CIC output starts a run
 // of S * FIR_NTAPS clocks, and out_strobe follows the last stream's result.
 //
+// 384 mode (rate 3). The FIR becomes a 245-tap prototype at 1.92 MHz (the
+// 960 kHz stream with a zero between samples) kept at every 5th point
+// (sim_cocotb/cic_fir/design384.py), so output n uses only even or only odd
+// taps: 123 or 122 multiplies. Each unit serves one stream (slot 0) and runs
+// after the 5th and 2nd CIC output of each group, 160 and 240 clocks apart.
+// Both coefficient sets share one M9K (cic_fir_crom.vh). The x2/5 set has a
+// shift 2 smaller, so its products are scaled by 4 into the same accumulator
+// and output stage; the result equals rounding at its own shift. Clean band
+// +-160 kHz, flat to 0.01 dB (CIC droop compensated); the second CIC's image
+// from 800 kHz limits rejection to about -83 dBc at 80 kHz, -68 at 120 kHz
+// and -56 at 160 kHz. Mode changes happen only after a 5th CIC output, where
+// both modes start a run. 192 ksps output is unchanged, bit for bit.
+//
 // Output timing. out_data holds each result until the next run overwrites
 // it, at least FIR_NTAPS clocks after the next run starts; the next run starts
-// 400, 800 or 1600 clocks after this one. With NS=24 (S=3) the earliest
+// 160 or 240 (384k), 400, 800 or 1600 clocks after this one. With NS=24 (S=3) the earliest
 // overwrite comes 153 clocks after out_strobe (123 taps), and radio.v reads all
 // receivers within 2*NR clocks of it.
 
@@ -114,6 +131,12 @@ module cic_fir_shared #(
   localparam UNITS = (NS + S - 1) / S;
   localparam NSP   = UNITS * S;                  // padded stream count
 
+  // Coefficients for both modes in one M9K: the /5 FIR at 0.., the x2/5 FIR at 256..
+  (* romstyle = "M9K" *) reg [17:0] crom [0:511];
+  `include "cic_fir_crom.vh"
+  // The x2/5 FIR has a smaller shift; its products are scaled up to FIR_SHIFT.
+  localparam D384 = FIR_SHIFT - FIR384_SHIFT;
+
   // Pad the CIC output so every unit has S streams; extra streams read zero.
   wire [NSP*18-1:0] fir_in;
   assign fir_in[NS*18-1:0] = c2_data;
@@ -123,12 +146,21 @@ module cic_fir_shared #(
     end
   endgenerate
 
-  // Write side: after each CIC output, write stream j of every unit in clock j.
+  // Unit g, slot j holds stream g + UNITS*j, so in 384 mode (slot 0 only) the
+  // units serve streams 0..UNITS-1: the first UNITS/2 receivers.
+  //
+  // Write side: after each CIC output, write slot j of every unit in clock j.
   reg       wr_run = 1'b0;
   reg [1:0] wr_j = 2'd0;
   reg [6:0] wp = 7'd0;                           // where the next sample goes
   reg [2:0] dcnt = 3'd0;                         // CIC outputs mod 5
   reg       run_go = 1'b0;
+  reg       run_par = 1'b0;                      // 384 mode: odd-tap phase
+  // fm: 384 mode (x2/5 FIR, one stream a unit). It changes only after the 5th
+  // CIC output of a group, where both modes start a run: /5 runs there; x2/5
+  // runs there (even taps) and after the 2nd output (odd taps), so outputs come
+  // 2 and 3 CIC outputs (160 and 240 clocks) apart.
+  reg       fm = 1'b0;
 
   always @(posedge clock) begin
     run_go <= 1'b0;
@@ -140,28 +172,39 @@ module cic_fir_shared #(
         wr_run <= 1'b0;
         wp     <= wp + 7'd1;
         dcnt   <= (dcnt == 3'd4) ? 3'd0 : dcnt + 3'd1;
-        run_go <= (dcnt == 3'd4);
+        run_go <= (dcnt == 3'd4) || (fm && dcnt == 3'd1);
+        run_par <= (dcnt == 3'd1);
+        if (dcnt == 3'd4) fm <= (rate == 2'd3);
       end
       wr_j <= wr_j + 2'd1;
     end
   end
 
-  // Run sequencer, shared by all units: stream j, tap k, reading x[base - k].
+  // Run sequencer, shared by all units: slot j, tap k, reading x[base - k].
+  // In 384 mode tap k uses coefficient 2k + par of the x2/5 FIR.
   reg       run = 1'b0;
   reg [1:0] rj = 2'd0;
   reg [6:0] rk = 7'd0;
   reg [6:0] base = 7'd0;
+  reg [1:0] jlast = 2'd0;
+  reg [6:0] klast = 7'd0;
+  reg       par = 1'b0;
 
-  wire rlast = run && (rj == S - 1) && (rk == FIR_NTAPS - 1);
+  wire klast_hit = (rk == klast);
+  wire rlast = run && (rj == jlast) && klast_hit;
 
   always @(posedge clock) begin
     if (run_go) begin
-      run  <= 1'b1;
-      rj   <= 2'd0;
-      rk   <= 7'd0;
-      base <= wp - 7'd1;                         // newest sample
+      run   <= 1'b1;
+      rj    <= 2'd0;
+      rk    <= 7'd0;
+      base  <= wp - 7'd1;                        // newest sample
+      par   <= run_par;
+      jlast <= fm ? 2'd0 : S - 1;
+      // Odd phase: 122 taps plus crom[501] = 0, so both phases take 123 clocks.
+      klast <= fm ? FIR384_NTAPS / 2 : FIR_NTAPS - 1;
     end else if (run) begin
-      if (rk == FIR_NTAPS - 1) begin
+      if (klast_hit) begin
         rk <= 7'd0;
         rj <= rj + 2'd1;
       end else begin
@@ -176,6 +219,7 @@ module cic_fir_shared #(
   // Pipeline: t0 address, t1 RAM/ROM out, t2 product, t3 accumulate,
   // t4 shift, saturate and store.
   reg signed [17:0] coef_q = 18'sd0;
+  wire [8:0] caddr = fm ? 9'd256 + {1'b0, rk, par} : {2'b00, rk};
   reg        v1 = 1'b0, v2 = 1'b0;
   reg        f1 = 1'b0, f2 = 1'b0;               // first tap
   reg        l1 = 1'b0, l2 = 1'b0;               // last tap
@@ -184,12 +228,12 @@ module cic_fir_shared #(
   reg        fin_d = 1'b0;
 
   always @(posedge clock) begin
-    coef_q <= fir_coef(rk);
+    coef_q <= crom[caddr];
     v1 <= run;             v2 <= v1;
     f1 <= run && rk == 0;  f2 <= f1;
-    l1 <= run && rk == FIR_NTAPS - 1; l2 <= l1;
+    l1 <= run && klast_hit; l2 <= l1;
     j1 <= rj;              j2 <= j1;
-    fin_strobe <= v2 && l2 && (j2 == S - 1);
+    fin_strobe <= v2 && l2 && (j2 == jlast);
     fin_d      <= fin_strobe;               // the unit stores its result a clock after the sum
     out_strobe <= fin_d;
   end
@@ -198,20 +242,26 @@ module cic_fir_shared #(
 
   generate
     for (g = 0; g < UNITS; g = g + 1) begin : UNIT
-      cic_fir_unit #(.S(S), .SHIFT(FIR_SHIFT)) unit (
+      cic_fir_unit #(.S(S), .SHIFT(FIR_SHIFT), .D384(D384)) unit (
         .clock  (clock),
         .wr_en  (wr_run),
         .wr_addr({wr_j, wp}),
-        .wr_data(fir_in[(g*S + wr_j)*18 +: 18]),
+        .wr_data(fir_in[(g + UNITS*wr_j)*18 +: 18]),
         .raddr  (raddr),
         .coef   (coef_q),
+        .fm     (fm),
         .v2(v2), .f2(f2), .l2(l2), .j2(j2),
         .out_data(fir_out[g*S*24 +: S*24])
       );
     end
   endgenerate
 
-  assign out_data = fir_out[NS*24-1:0];
+  // Stream s is unit s % UNITS, slot s / UNITS.
+  generate
+    for (g = 0; g < NS; g = g + 1) begin : OUTMAP
+      assign out_data[g*24 +: 24] = fir_out[((g % UNITS)*S + g / UNITS)*24 +: 24];
+    end
+  endgenerate
 
 endmodule
 
@@ -219,7 +269,8 @@ endmodule
 // One FIR unit: S streams' delay lines in one RAM and one multiply-accumulate.
 module cic_fir_unit #(
   parameter S = 3,
-  parameter SHIFT = 13
+  parameter SHIFT = 13,
+  parameter D384 = 2                      // 384 mode: products scaled up by 2^D384
 ) (
   input                    clock,
   input                    wr_en,
@@ -227,6 +278,7 @@ module cic_fir_unit #(
   input      [17:0]        wr_data,
   input      [8:0]         raddr,
   input  signed [17:0]     coef,          // already registered, aligned with RAM output
+  input                    fm,            // 384 mode: scale products, slots 1.. read zero
   input                    v2, f2, l2,    // product stage: valid, first tap, last tap
   input      [1:0]         j2,            // product stage: stream
   output reg [S*24-1:0]    out_data = {S*24{1'b0}}
@@ -250,7 +302,8 @@ module cic_fir_unit #(
   // result. Each sum starts from the rounding constant, so rounding costs no
   // adder, and the result is registered before it is shifted and saturated.
   localparam signed [43:0] RND = 44'sd1 <<< (SHIFT - 1);
-  wire signed [43:0] acc_next = (f2 ? RND : acc) + {{8{prod[35]}}, prod};
+  wire signed [43:0] prod_e   = {{8{prod[35]}}, prod};
+  wire signed [43:0] acc_next = (f2 ? RND : acc) + (fm ? (prod_e <<< D384) : prod_e);
 
   reg signed [43:0] res = 44'sd0;
   reg [1:0]         res_j = 2'd0;
@@ -271,6 +324,9 @@ module cic_fir_unit #(
       res_j <= j2;
     end
     if (res_v) out_data[res_j*24 +: 24] <= ysat;
+    // 384 mode: slots 1.. read zero, cleared with each result so that out_data
+    // changes only next to out_strobe.
+    if (res_v && fm) out_data[S*24-1:24] <= {(S-1)*24{1'b0}};
   end
 
 endmodule
