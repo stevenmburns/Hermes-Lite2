@@ -1,23 +1,37 @@
 // Second CIC stage and a decimate-by-5 FIR for the cicfir receiver chain,
-// shared by NS I/Q streams with all state in block RAM. A drop-in for
-// cic_s2_shared (same ports): receiver_ciconly.v with CIC_SHARED feeds it
-// cic_s1's 4.8 MHz output, and it returns 24-bit samples at 192 ksps.
+// shared by NS I/Q streams with all state in block RAM. receiver_ciconly.v
+// with CIC_SHARED feeds it cic_s1's 4.8 MHz output, and it returns 24-bit
+// samples at 192, 96 or 48 ksps, chosen by `rate` (radio.v's rx_rate).
 //
-//   cic_s1 (R=16, per receiver) -> CIC N=4 R=5, 960 kHz -> FIR /5 -> 192 kHz
+//   cic_s1 (R=16, per receiver) -> CIC N=4 R=5/10/20 -> FIR /5 -> 192/96/48 kHz
 //
 // cic_s2_shared's R=25 CIC alone leaves about +-35 kHz free of aliases. Here
-// the CIC decimates only to 960 kHz, where its images fall far from the band,
-// and the FIR (cic_fir_coefs.vh, from sim_cocotb/cic_fir/design.py) removes
-// everything that would fold onto +-80 kHz at 192 kHz. The output level
-// matches cic_s2_shared's.
+// the CIC decimates only to 5x the output rate, where its images fall far from
+// the band, and the FIR (cic_fir_coefs.vh, from sim_cocotb/cic_fir/design.py)
+// removes everything that would fold onto +-80 kHz at 192 kHz. The same FIR
+// serves every rate: against the output rate the whole response scales, so the
+// clean band is +-80, +-40 or +-20 kHz. The output level matches
+// cic_s2_shared's at every rate.
 //
 // Second CIC. Same scheme as cic_s2_shared: in_strobe (strobe1 of receiver 0,
 // one clock in 16) starts a frame; in frame phase j each lane reads stream j's
-// four integrators and in phase j+1 writes them back. Every 5th frame the lane
+// four integrators and in phase j+1 writes them back. Every R-th frame the lane
 // also stores each stream's new last integrator, then runs the four combs for
-// all its streams (5 clocks a stream). All widths are the full 28 bits
-// (18 + 4*log2(5) rounded up), so the CIC is exact modulo 2^28. Its output is
-// rounded to 18 bits: x * 625 / 1024.
+// all its streams (5 clocks a stream). R changes only at a decimation boundary.
+//
+// Widths. R=20 needs 18 + 4*log2(20) = 36 bits. The input is shifted left by
+// 8, 4 or 0 bits for R = 5, 10, 20, so R^4 * 2^shift is 625 * 2^8 at every
+// rate and the value always fills the same 36-bit frame. The registers are
+// pruned from the bottom (Hogenauer, for R=20 and an 18-bit output, would
+// allow [35:1], [35:5], [35:9], [35:12]). The integrators keep frame bits
+// [35:0], [35:5], [35:8], [35:8] and the combs [35:8]: 36 + 31 + 28 + 28 =
+// 123 bits a stream, against 4 x 28 = 112 before. At R=5 the input's low 8
+// frame bits are zero, so every register holds exactly the old 28-bit R=5
+// design's value shifted up by 8, and the 192 ksps output is bit-identical to
+// it. At R=10 and R=20 the pruning adds about 0.02 and 0.07 LSB rms at the 18-bit
+// output, with no DC part (the first integrator, whose truncation would reach
+// DC, keeps every bit). The output is frame bits [35:18], rounded:
+// x * 625 / 1024 at every rate.
 //
 // FIR. Each unit owns S streams, keeps the last 128 samples of each in one
 // M9K (so FIR_NTAPS <= 123: the 5 samples written during a run must not
@@ -27,9 +41,9 @@
 //
 // Output timing. out_data holds each result until the next run overwrites
 // it, at least FIR_NTAPS clocks after the next run starts; the next run starts
-// 400 clocks after this one. With NS=24 (S=3) the earliest overwrite comes
-// 153 clocks after out_strobe (123 taps), and radio.v reads all receivers within
-// 2*NR clocks of it.
+// 400, 800 or 1600 clocks after this one. With NS=24 (S=3) the earliest
+// overwrite comes 153 clocks after out_strobe (123 taps), and radio.v reads all
+// receivers within 2*NR clocks of it.
 
 module cic_fir_shared #(
   parameter NS = 24                       // I/Q streams, 1..36
@@ -37,6 +51,7 @@ module cic_fir_shared #(
   input                       clock,
   input                       in_strobe,  // strobe1 of receiver 0
   input      [NS*18-1:0]      in_data,    // stream s at [s*18 +: 18]
+  input      [1:0]            rate,       // rx_rate: 0 48k, 1 96k, 2 or 3 192k
   output reg                  out_strobe = 1'b0,
   output     [NS*24-1:0]      out_data    // stream s at [s*24 +: 24]
 );
@@ -48,18 +63,29 @@ module cic_fir_shared #(
   localparam L     = (NS + LANES - 1) / LANES;
 
   reg [3:0] ph = 4'd0;      // frame phase, saturates at 15
-  reg [2:0] cnt2 = 3'd0;    // frame count mod 5
+  reg [4:0] cnt2 = 5'd0;    // frame count mod R
+
+  // rsel: 0 R=5 (192k), 1 R=10 (96k), 2 R=20 (48k). Taken from `rate` only
+  // when a decimation cycle ends, so every output is a whole R-frame sum.
+  reg  [1:0] rsel = 2'd0;
+  wire [1:0] rsel_req = (rate == 2'd0) ? 2'd2 : (rate == 2'd1) ? 2'd1 : 2'd0;
+  wire [4:0] cyc_last = (rsel == 2'd2) ? 5'd19 : (rsel == 2'd1) ? 5'd9 : 5'd4;
 
   always @(posedge clock) begin
     if (in_strobe) begin
-      ph   <= 4'd0;
-      cnt2 <= (cnt2 == 3'd4) ? 3'd0 : cnt2 + 3'd1;
+      ph <= 4'd0;
+      if (cnt2 == cyc_last) begin
+        cnt2 <= 5'd0;
+        rsel <= rsel_req;
+      end else begin
+        cnt2 <= cnt2 + 5'd1;
+      end
     end else if (ph != 4'd15) begin
       ph <= ph + 4'd1;
     end
   end
 
-  wire dec_frame = (cnt2 == 3'd4);
+  wire dec_frame = (cnt2 == cyc_last);
 
   wire [NS*18-1:0] c2_data;
   wire [LANES-1:0] lane_done;
@@ -73,6 +99,7 @@ module cic_fir_shared #(
         .clock    (clock),
         .ph       (ph),
         .dec_frame(dec_frame),
+        .rsel     (rsel),
         .in_data  (in_data[FIRST*18 +: COUNT*18]),
         .out_data (c2_data[FIRST*18 +: COUNT*18]),
         .done     (lane_done[g])
@@ -249,13 +276,15 @@ module cic_fir_unit #(
 endmodule
 
 
-// One lane of the shared second CIC: N=4, R=5, 28 bits throughout.
+// One lane of the shared second CIC: N=4, R=5/10/20, pruned to an 18-bit
+// output (see the widths note at the top of the file).
 module cic_r5_lane #(
   parameter L = 12                        // streams in this lane, 1..12
 ) (
   input                     clock,
   input       [3:0]         ph,
   input                     dec_frame,
+  input       [1:0]         rsel,         // 0 R=5, 1 R=10, 2 R=20
   input       [L*18-1:0]    in_data,
   output reg  [L*18-1:0]    out_data = {L*18{1'b0}},
   output reg                done = 1'b0
@@ -264,11 +293,11 @@ module cic_r5_lane #(
   localparam AW = (L > 8) ? 4 : (L > 4) ? 3 : (L > 2) ? 2 : 1;
 
   //--------------------------------------------------------------- integrators
-  // Word: {i4, i3, i2, i1}, 28 bits each
-  (* ramstyle = "M9K" *) reg [111:0] imem [0:(1<<AW)-1];
-  reg [111:0] iq = 112'd0;
+  // Word: {i4 [35:8], i3 [35:8], i2 [35:5], i1 [35:0]}: 28+28+31+36 bits
+  (* ramstyle = "M9K" *) reg [122:0] imem [0:(1<<AW)-1];
+  reg [122:0] iq = 123'd0;
   integer k;
-  initial for (k = 0; k < (1 << AW); k = k + 1) imem[k] = 112'd0;
+  initial for (k = 0; k < (1 << AW); k = k + 1) imem[k] = 123'd0;
 
   wire          rd_slot = (ph < L);
   wire [AW-1:0] rd_idx  = ph[AW-1:0];
@@ -301,15 +330,21 @@ module cic_r5_lane #(
     x       <= in_w[rd_idx];
   end
 
-  wire [27:0] i1 = iq[27:0];
-  wire [27:0] i2 = iq[55:28];
-  wire [27:0] i3 = iq[83:56];
-  wire [27:0] i4 = iq[111:84];
+  wire [35:0] i1 = iq[35:0];
+  wire [30:0] i2 = iq[66:36];
+  wire [27:0] i3 = iq[94:67];
+  wire [27:0] i4 = iq[122:95];
+
+  // The input in the 36-bit frame: x * 2^8, 2^4 or 2^0 for R = 5, 10, 20.
+  wire [35:0] xs = (rsel == 2'd2) ? {{18{x[17]}}, x}
+                 : (rsel == 2'd1) ? {{14{x[17]}}, x, 4'd0}
+                 :                  {{10{x[17]}}, x, 8'd0};
 
   // All four adds use old values, as a chain of registered integrators does.
-  wire [27:0] i1n = i1 + {{10{x[17]}}, x};
-  wire [27:0] i2n = i2 + i1;
-  wire [27:0] i3n = i3 + i2;
+  // Each takes the one before it without the bits it does not keep.
+  wire [35:0] i1n = i1 + xs;
+  wire [30:0] i2n = i2 + i1[35:5];
+  wire [27:0] i3n = i3 + i2[30:3];
   wire [27:0] i4n = i4 + i3;
 
   always @(posedge clock) begin
@@ -357,8 +392,9 @@ module cic_r5_lane #(
 
   wire [27:0] diff = carry - cq;
 
-  // The last comb's output is registered, then rounded to 18 bits a clock
-  // later: |x * 625| < 2^27, so the result fits after >> 10.
+  // The last comb's output (frame bits [35:8]) is registered, then rounded
+  // to frame bits [35:18] a clock later: |x * 625 * 2^8| < 2^35, so
+  // |d4| < 2^27 and the result fits after >> 10.
   reg [27:0]   d4 = 28'd0;
   reg [AW-1:0] d4_s = {AW{1'b0}};
   reg          d4_v = 1'b0;

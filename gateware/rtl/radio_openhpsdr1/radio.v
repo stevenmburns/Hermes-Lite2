@@ -635,6 +635,9 @@ end endgenerate
     .clock     (clk),
     .in_strobe (shr_cic_strobe[0]),
     .in_data   (shr_in),
+`ifdef CIC_FIR
+    .rate      (rx_rate),
+`endif
     .out_strobe(shr_strobe),
     .out_data  (shr_out)
   );

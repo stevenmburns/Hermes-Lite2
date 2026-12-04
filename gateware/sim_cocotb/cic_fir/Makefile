@@ -5,6 +5,8 @@ TOPDIR=$(PWD)/../../rtl
 
 NS ?= 24
 export NS
+RATE ?= 2
+export RATE
 SIM_BUILD ?= sim_build_ns$(NS)
 
 VERILOG_SOURCES += $(PWD)/tb_cic_fir.sv

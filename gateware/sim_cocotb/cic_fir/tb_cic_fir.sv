@@ -7,6 +7,7 @@
 module tb_cic_fir #(parameter NS = 24) (
   input  logic              clk,
   input  logic [NS*18-1:0]  x_next,
+  input  logic [1:0]        rate,
   output logic              strobe1,
   output logic              dut_strobe,
   output logic [NS*24-1:0]  dut_data
@@ -23,7 +24,7 @@ module tb_cic_fir #(parameter NS = 24) (
   always @(posedge clk) if (strobe1) x <= x_next;
 
   cic_fir_shared #(.NS(NS)) dut (
-    .clock(clk), .in_strobe(strobe1), .in_data(x),
+    .clock(clk), .in_strobe(strobe1), .in_data(x), .rate(rate),
     .out_strobe(dut_strobe), .out_data(dut_data));
 
 endmodule

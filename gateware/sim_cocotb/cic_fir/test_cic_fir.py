@@ -1,10 +1,17 @@
 """cic_fir_shared against the bit-exact model (model.py), plus a tone test that
 measures the response from the RTL output alone.
 
+RATE (rx_rate: 0 48k, 1 96k, 2 192k) picks the rate for every test except
+test_rate_switch. The second CIC is pruned, so its state from an earlier test
+does not wash out bit-exactly: run each test in its own simulation from power-up
+(run_all.sh does). The RTL starts at R=5 and takes the requested rate at the end
+of the first decimation cycle; the model replays that.
+
 Every test checks, for all NS streams and every output:
-  * the RTL output equals the model's, once the two decimation phases and the
-    output offset are found (the search must find exactly one alignment),
-  * out_strobe comes every 400 clocks,
+  * the RTL output equals the model's, once the frame-counter start, the FIR
+    phase and the output offset are found (the search must find exactly one),
+  * out_strobe comes every 400 x R / 5 clocks (or, across a switch, no sooner
+    than 400),
   * out_data does not change in the 2*12+6 clocks after out_strobe, while
     radio.v reads it, and reports how long it actually stays put.
 """
@@ -19,6 +26,9 @@ from cocotb.triggers import ReadOnly, RisingEdge
 import model
 
 NS = int(os.environ.get("NS", "24"))
+RATE = int(os.environ.get("RATE", "2"))
+RSEL = model.RATE_RSEL[RATE]
+R = model.RSEL_R[RSEL]
 HOLD = 2 * 12 + 6
 FS1 = 4.8e6
 OLD_GAIN = 64 * 25**4 / 2**19
@@ -31,9 +41,12 @@ def pack(col):
     return v
 
 
-async def drive(dut, X):
-    """Present frame n's inputs during frame n-1, so the strobe1 edge latches them."""
+async def drive(dut, X, rates=None):
+    """Present frame n's inputs during frame n-1, so the strobe1 edge latches them.
+    rates: optional per-frame rx_rate, presented with the same timing."""
     dut.x_next.value = pack(X[:, 0])
+    if rates is not None:
+        dut.rate.value = int(rates[0])
     n = 1
     while n < X.shape[1]:
         await RisingEdge(dut.clk)
@@ -41,6 +54,8 @@ async def drive(dut, X):
         if int(dut.strobe1.value):
             await RisingEdge(dut.clk)          # this edge latches frame n-1's value
             dut.x_next.value = pack(X[:, n])
+            if rates is not None:
+                dut.rate.value = int(rates[n])
             n += 1
 
 
@@ -75,51 +90,70 @@ def signed24(a):
     return np.where(a >= 1 << 23, a - (1 << 24), a)
 
 
-def align(X, got, skip):
-    """Find (cic_phase, fir_phase, offset) with got[k] == model[k + offset] for stream 0,
-    ignoring the first `skip` outputs."""
+def align(X, got, req_options, skip):
+    """Find (c0, fir_phase, offset, req) with got[k] == model[k + offset] for stream 0,
+    ignoring the first `skip` outputs. req_options: candidate rsel request schedules."""
     g0 = got[:, 0]
     hits = []
-    for p in range(5):
-        for q in range(5):
-            m = model.chain(X[0], p, q)
-            for off in range(-3, 4):
-                a, b = skip + max(0, -off), skip + max(0, off)
-                n = min(len(g0) - a, len(m) - b)
-                if n > len(g0) - skip - 10 and np.array_equal(g0[a:a + n], m[b:b + n]):
-                    hits.append((p, q, off, a, b, n))
+    for ri, req in enumerate(req_options):
+        for c0 in range(5):                    # power-up is R=5
+            z = model.cic2(X[0], c0, req)
+            for q in range(5):
+                m = model.fir(z, q)
+                for off in range(-3, 4):
+                    a, b = skip + max(0, -off), skip + max(0, off)
+                    n = min(len(g0) - a, len(m) - b)
+                    if n > len(g0) - skip - 10 and np.array_equal(g0[a:a + n], m[b:b + n]):
+                        hits.append((c0, q, off, ri, a, b, n))
     return hits
 
 
-async def run(dut, X, label, skip=40):
-    """skip: outputs to ignore while state left by an earlier test in the same
-    simulation flushes out (the CIC forgets its start state after 4 outputs, the
-    FIR after 22). The first test runs from power-up and uses skip=0."""
+async def run(dut, X, label, rates=None, skip=0, n_out=None, gap_set=None):
+    """rates: per-frame rx_rate (None: RATE throughout)."""
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
-    n_out = X.shape[1] // 25 - 3
+    if rates is None:
+        dut.rate.value = RATE
+        req_options = [RSEL]
+    else:
+        # The bench cannot pin the frame on which the RTL sees a change, so try
+        # the request schedule shifted by a few frames either way.
+        req = np.array([model.RATE_RSEL[int(r)] for r in rates])
+        req_options = [np.concatenate((np.full(d, req[0]), req[:len(req) - d])) if d >= 0
+                       else np.concatenate((req[-d:], np.full(-d, req[-1])))
+                       for d in range(-2, 3)]
+    if n_out is None:
+        n_out = X.shape[1] // (5 * R) - 3
     out, gaps, holds = [], [], []
-    cocotb.start_soon(drive(dut, X))
+    cocotb.start_soon(drive(dut, X, rates))
     await collect(dut, n_out, out, gaps, holds)
     got = signed24(np.array(out))
     if os.environ.get("DUMP"):
         np.save(f"dump_{label.replace(' ', '_')}_X.npy", X)
         np.save(f"dump_{label.replace(' ', '_')}_got.npy", got)
-    hits = align(X, got, skip)
+    hits = align(X, got, req_options, skip)
     assert len(hits) == 1, f"{label}: expected one alignment, found {hits}"
-    p, q, off, a, b, n = hits[0]
+    c0, q, off, ri, a, b, n = hits[0]
+    m_all = model.cic2(X, c0, req_options[ri])
     bad = 0
     for s in range(NS):
-        m = model.chain(X[s], p, q)
+        m = model.fir(m_all[s], q)
         bad += int(np.count_nonzero(got[a:a + n, s] != m[b:b + n]))
     nonzero = int(np.count_nonzero(got[a:a + n]))
     dut._log.info("%s: %d outputs x %d streams compared, %d mismatches, %d nonzero; "
-                  "phases cic %d fir %d offset %d; strobe gaps %s; "
+                  "c0 %d fir phase %d offset %d schedule shift %d; strobe gaps %s; "
                   "out_data held %d..%d clocks after out_strobe",
-                  label, n, NS, bad, nonzero, p, q, off, sorted(set(gaps)),
+                  label, n, NS, bad, nonzero, c0, q, off, (ri - 2) if rates is not None else 0,
+                  sorted(set(gaps)),
                   min(holds), max(holds))
     assert nonzero > n * NS // 2, "output mostly zero: not exercised"
     assert bad == 0
-    assert set(gaps) == {400}, f"strobe spacing {sorted(set(gaps))}"
+    if gap_set is None:
+        gap_set = {80 * R}
+        g = set(gaps[2:])                      # the first outputs are still at R=5
+    else:
+        g = set(gaps)
+    assert g <= gap_set, f"strobe spacing {sorted(set(gaps))}"
+    assert min(gaps) >= 400, f"strobe spacing {min(gaps)} < 400"
     assert min(holds) >= HOLD, f"out_data changed {min(holds)} clocks after out_strobe"
     return got[a:a + n]
 
@@ -127,27 +161,27 @@ async def run(dut, X, label, skip=40):
 @cocotb.test()
 async def test_full_scale_random(dut):
     rng = np.random.default_rng(1)
-    X = rng.integers(-(1 << 17), 1 << 17, size=(NS, 25 * 400))
-    await run(dut, X, "full-scale random", skip=0)
+    X = rng.integers(-(1 << 17), 1 << 17, size=(NS, 5 * R * 400))
+    await run(dut, X, f"full-scale random, R={R}")
 
 
 @cocotb.test()
 async def test_quiet_random(dut):
     rng = np.random.default_rng(2)
-    X = rng.integers(-(1 << 9), 1 << 9, size=(NS, 25 * 400))
-    await run(dut, X, "quiet random")
+    X = rng.integers(-(1 << 9), 1 << 9, size=(NS, 5 * R * 400))
+    await run(dut, X, f"quiet random, R={R}")
 
 
 def worst_case_pattern():
-    """A full-scale +-1 input matched to the chain's impulse response (CIC R=5 at
+    """A full-scale +-1 input matched to the chain's impulse response (CIC at
     4.8 MHz, then the FIR): sum|g| is 1.7 x the DC gain, so it drives the output
     past +2^23 - 1 (its inverse past -2^23), unlike any sine or square wave."""
     h, _ = model.load_coefs()
-    c = np.ones(5)
+    c = np.ones(R)
     for _ in range(3):
-        c = np.convolve(c, np.ones(5))
-    up = np.zeros(len(h) * 5 - 4)
-    up[::5] = h
+        c = np.convolve(c, np.ones(R))
+    up = np.zeros(len(h) * R - (R - 1))
+    up[::R] = h
     g = np.convolve(c, up)
     return np.where(g[::-1] >= 0, (1 << 17) - 1, -(1 << 17))
 
@@ -155,29 +189,30 @@ def worst_case_pattern():
 @cocotb.test()
 async def test_saturation(dut):
     """Worst-case inputs: the output must clip at both limits exactly as the model does.
-    The 557-frame pattern is not a multiple of 5 long, so it meets every decimation phase."""
-    nfr = 25 * 400
+    The pattern is rolled per stream, so it meets every decimation phase."""
+    nfr = 5 * R * 400
     pat = worst_case_pattern()
     X = np.zeros((NS, nfr), dtype=np.int64)
     for s in range(NS):
         x = np.roll(np.tile(pat, nfr // len(pat) + 2), 37 * s)[:nfr]
         X[s] = x if s % 2 == 0 else -x - 1
-    got = await run(dut, X, "saturation")
+    got = await run(dut, X, f"saturation, R={R}")
     hi = int(np.count_nonzero(got == (1 << 23) - 1))
     lo = int(np.count_nonzero(got == -(1 << 23)))
     dut._log.info("saturation: %d outputs at +2^23-1, %d at -2^23", hi, lo)
     assert hi > 0 and lo > 0, "the output never reached both limits: saturation not exercised"
 
 
-# Tones on 187.5 Hz bins (192 kHz / 1024), so a 1024-point FFT needs no window.
+# Tones on fout/1024 bins (187.5 Hz at 192 kHz), so a 1024-point FFT needs no
+# window. Frequencies are given for 192 kHz and scaled by 5/R. The first four
+# aliases are FIR images (the first at the stopband edge, fout - 80 kHz); the
+# last two are the second CIC's images next to its first null (5 x fout -60 and
+# +80 kHz). Those sit near one LSB of the CIC's 18-bit output, so they get
+# full-scale inputs and only have to read below -80 dBc and above zero. The
+# bit-exact comparison is the real check of the arithmetic; design.py covers
+# the response of the whole chain.
 PASS_KHZ = [9.375, 30.0, 49.875, 69.9375, 75.0, 79.875]
-# The first four are FIR images (the first at the stopband edge, 192 - 80 kHz);
-# the last two are the second CIC's images next to its first null (960 kHz -60
-# and +80 kHz), -89 and -83 dBc by design. Those sit near one LSB
-# of the CIC's 18-bit output, so they get full-scale inputs and only have to read
-# below -80 dBc and above zero. The bit-exact comparison is the real check of the
-# arithmetic; design.py covers the response of the whole chain.
-ALIAS_KHZ = [112.125, 151.875, 222.0, 324.0, 900.0, 1039.875]   # fold to -79.9, -40.1, +30, -60, -60, +79.9
+ALIAS_KHZ = [112.125, 151.875, 222.0, 324.0, 900.0, 1039.875]
 
 
 @cocotb.test()
@@ -185,33 +220,35 @@ async def test_tones(dut):
     """Stream pair c carries a complex tone; check passband gain and image rejection."""
     import design
     hq, sh = model.load_coefs()
-    freqs = (PASS_KHZ + ALIAS_KHZ)[:NS // 2]
-    nfr = 25 * (1024 + 80)
+    sc = 5 / R
+    fout, fin = 192e3 * sc, 960e3 * sc
+    freqs = [(f * sc, f in PASS_KHZ) for f in (PASS_KHZ + ALIAS_KHZ)][:NS // 2]
+    nfr = 5 * R * (1024 + 80)
     t = np.arange(nfr) / FS1
     X = np.zeros((NS, nfr), dtype=np.int64)
     amp = []
-    for c, fk in enumerate(freqs):
-        A = (1 << 16) if fk in PASS_KHZ else (1 << 17) - 1
+    for c, (fk, passband) in enumerate(freqs):
+        A = (1 << 16) if passband else (1 << 17) - 1
         amp.append(A)
         ph = 2 * np.pi * fk * 1e3 * t
         X[2 * c] = np.round(A * np.cos(ph))
         X[2 * c + 1] = np.round(A * np.sin(ph))
-    got = await run(dut, X, "tones")
+    got = await run(dut, X, f"tones, R={R}")
     y = got[-1024:]
     assert len(y) == 1024, f"only {len(y)} outputs for the 1024-point FFT"
     failures = []
-    for c, fk in enumerate(freqs):
+    n = np.arange(len(hq))
+    for c, (fk, passband) in enumerate(freqs):
         z = (y[:, 2 * c] + 1j * y[:, 2 * c + 1]) / (amp[c] * OLD_GAIN)
         Z = np.fft.fft(z) / 1024
-        fo = ((fk * 1e3 + 96e3) % 192e3) - 96e3
-        k = int(round(fo / 187.5)) % 1024
+        fo = ((fk * 1e3 + fout / 2) % fout) - fout / 2
+        k = int(round(fo / (fout / 1024))) % 1024
         lvl = 20 * np.log10(abs(Z[k]) + 1e-20)
         spur = np.abs(Z.copy()); spur[k] = 0
         worst = 20 * np.log10(spur.max() + 1e-20)
-        if fk in PASS_KHZ:
+        if passband:
             f = fk * 1e3
-            n = np.arange(len(hq))
-            pred = design.cic(f, 5, 4, FS1) * abs(np.exp(-2j * np.pi * f / 960e3 * n) @ hq) / 2**sh / design.FIR_GAIN
+            pred = design.cic(f, R, 4, FS1) * abs(np.exp(-2j * np.pi * f / fin * n) @ hq) / 2**sh / design.FIR_GAIN
             pred_db = 20 * np.log10(pred)
             dut._log.info(f"pass  {fk:9.4f} kHz: {lvl:+8.3f} dB (design {pred_db:+.3f}), largest other bin {worst:7.1f} dB")
             if abs(lvl - pred_db) >= 0.02:
@@ -225,3 +262,16 @@ async def test_tones(dut):
             if Z[k] == 0:
                 failures.append(f"image of {fk} kHz is exactly zero: measured nothing")
     assert not failures, "; ".join(failures)
+
+
+@cocotb.test()
+async def test_rate_switch(dut):
+    """192k, then 48k, then 96k, then 192k, on random input: every output,
+    including those across each switch, must match the model."""
+    rng = np.random.default_rng(3)
+    seg = [(2, 5 * 5 * 150), (0, 5 * 20 * 120), (1, 5 * 10 * 120), (2, 5 * 5 * 150)]
+    rates = np.concatenate([np.full(nf, r) for r, nf in seg])
+    X = rng.integers(-(1 << 17), 1 << 17, size=(NS, len(rates)))
+    n_out = sum(nf // (5 * model.RSEL_R[model.RATE_RSEL[r]]) for r, nf in seg) - 6
+    await run(dut, X, "rate switch 192k -> 48k -> 96k -> 192k", rates=rates,
+              n_out=n_out, gap_set=set(range(400, 1601)))
