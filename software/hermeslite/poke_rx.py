@@ -153,7 +153,7 @@ def design_response_db(offset, chain='cicfir', rate=192000):
     cicfir6 (75.40-75.49, receive-only): the second CIC is N=6, its FIR from coefs_n6.txt, and at
     384 ksps the x2/5 FIR (coefs384_n6.txt, a prototype at 1.92 MHz) at the carrier's place in
     the 960 kHz stream.
-    cicrx (75.12): CIC N=4 R=16, then CIC N=4 R=25, no FIR."""
+    cicrx (75.12, stock 74.2 hl2b5up_cicrx): CIC N=4 R=16, then CIC N=4 R=25, no FIR."""
     import os
 
     def stage(f, rate_in, r, n):
@@ -320,9 +320,9 @@ def main():
     hl.start()
     try:
         if args.sweep:
-            # 75.12 is the CIC-only cicrx build; later 12-receiver builds have the FIR.
+            # 75.12 and stock 74.2 cicrx (10 receivers) are CIC-only; later builds have the FIR.
             gw = str(r.gateware)
-            chain = ('cicrx' if gw in ('75.12', '75.11', '75.10')
+            chain = ('cicrx' if gw in ('75.12', '75.11', '75.10') or (gw == '74.2' and r.receivers == 10)
                      else 'cicfir6' if gw.startswith('75.4') else 'cicfir')
             run_sweep(hl, args.freq, args, chain)
             return
