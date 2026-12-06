@@ -247,7 +247,7 @@ def run_sweep(hl, rf, args, chain):
                 d -= design_response_db(ref_off, chain, args.rate)
             meas.append((o, lvl - ref)); des.append(d)
             dtxt = f'{d:10.1f}' if d is not None else '         -'
-            print(f'  {o / 1e3:10.1f}  {lands(o, args.rate) / 1e3:+12.1f}  {lvl - ref:10.1f}   {dtxt}   {fl - ref:13.1f}')
+            print(f'  {o / 1e3:10.2f}  {lands(o, args.rate) / 1e3:+12.2f}  {lvl - ref:10.1f}   {dtxt}   {fl - ref:13.1f}')
         print(f'  (reference {ref:.1f} dBFS, carrier {err:+.0f} Hz off; {hl.dropped} dropped packets, '
               f'{hl.overload} ADC overload flags)')
     o = [m[0] for m in meas]
