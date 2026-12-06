@@ -1,0 +1,275 @@
+# 12-receiver receive DSP (75.50, `hl2b5up_cicfir12_hb`)
+
+This page explains how the 75.50 trial build turns the ADC's 76.8 MHz samples
+into 12 receivers of I/Q at 48, 96, 192 or 384 ksps. It covers what each stage
+does, why the stages are arranged this way, and what it costs in the FPGA. It
+also says what was measured on the bench.
+
+75.50 is a receive-only build (no transmitter). Its receive chain is 75.43's
+with one stage added: a half-band filter after the FIR, used below 384 ksps.
+"Idea C" in our notes is this arrangement.
+
+## The short version
+
+- Every receiver mixes the ADC signal down to baseband and runs a first CIC
+  filter. These are per receiver because they run at the full 76.8 MHz rate.
+- After the first CIC the rate is only 4.8 MHz, so the remaining stages are
+  **shared**: one block of logic processes all 24 I/Q streams (12 receivers ×
+  I and Q) in turn, and keeps each stream's state in block RAM. That sharing
+  is how 12 receivers fit.
+- The shared stages are a second CIC, a FIR, and (below 384k) an IIR
+  half-band. Each one decimates, and each one only has to remove what the
+  *next* decimation would fold into the band.
+- The result below 384k is flat to about 99% of Nyquist (the −3 dB point *is*
+  Nyquist), with stopband rejection of about −96 to −99 dB by design.
+
+## Block diagram
+
+```mermaid
+flowchart LR
+  ADC["AD9866 ADC<br/>12 bit, 76.8 MHz"]
+  subgraph PER["Per receiver (x12)"]
+    direction LR
+    MIX["NCO + mixer<br/>(2 receivers per mixer,<br/>153.6 MHz)"]
+    CIC1["CIC 1<br/>N=4, R=16<br/>to 4.8 MHz"]
+    MIX --> CIC1
+  end
+  subgraph SHR["Shared by all 24 I/Q streams (state in block RAM)"]
+    direction LR
+    CIC2["CIC 2<br/>N=6, R=5/10/20<br/>to 5 x rate"]
+    FIR["x2/5 FIR<br/>157 taps, 12 units<br/>to 2 x rate"]
+    HB["IIR half-band /2<br/>order 21, 1 unit<br/>to rate"]
+    CIC2 --> FIR --> HB
+  end
+  ADC --> MIX
+  CIC1 --> CIC2
+  HB --> OUT["Protocol 1<br/>UDP to the PC<br/>24-bit I/Q"]
+```
+
+"rate" is the output sample rate the program asks for (48, 96 or 192 ksps).
+At 384 ksps the half-band is bypassed (see [384 ksps](#384-ksps)).
+
+## Sample rates through the chain
+
+| Output rate | After CIC 1 | CIC 2 ratio | After CIC 2 | After FIR | After half-band |
+|---|---|---|---|---|---|
+| 192 ksps | 4.8 MHz | R=5 | 960 kHz | 384 kHz | 192 kHz |
+| 96 ksps | 4.8 MHz | R=10 | 480 kHz | 192 kHz | 96 kHz |
+| 48 ksps | 4.8 MHz | R=20 | 240 kHz | 96 kHz | 48 kHz |
+| 384 ksps | 4.8 MHz | R=5 | 960 kHz | 384 kHz | bypassed |
+
+The same FIR coefficients and the same half-band serve 48, 96 and 192 ksps.
+Their responses are defined relative to the sample rate, so everything scales:
+at 96k every frequency in this page halves, at 48k it quarters.
+
+## Why decimation needs filters: folding
+
+When the sample rate drops from *fs* to *fs/M*, every frequency is seen modulo
+the new rate. A signal at *f* outside ±*fs/(2M)* does not disappear; it
+**folds** to *f − k·fs/M* and lands inside the new band. So before each
+decimation, a filter must remove everything that would fold onto the
+frequencies we want to keep.
+
+The trick in this chain is that each stage only has to clean the specific
+frequencies the next decimation folds into the final band. Everything else
+can be left for a later stage. The chart shows those frequencies shaded for
+each stage at 192 ksps:
+
+![Stage responses at 192 ksps](img/rx12/stages_192k.png)
+
+### 1. Mixer and first CIC (per receiver)
+
+- **NCO and mixer.** A numerically controlled oscillator makes sine and cosine
+  at the receiver's tuning frequency. Multiplying the ADC samples by them
+  shifts the tuning frequency to 0 Hz, giving I and Q. One mixer instance
+  serves two receivers by running at twice the ADC clock (153.6 MHz), so 12
+  receivers use 6 mixers.
+- **CIC 1** (N=4 stages, decimate by 16) takes 76.8 MHz down to 4.8 MHz.
+- **What a CIC is.** A cascaded integrator-comb filter: N running sums
+  (integrators) at the high rate, then N differences (combs) at the low rate.
+  It needs no multipliers, which is why it's used where the rate is highest.
+  Its response is (sin(πfR/fs) / (R·sin(πf/fs)))^N, which has deep nulls
+  exactly at the frequencies that fold onto 0 Hz. It droops in the passband,
+  and its rejection between nulls is limited.
+
+### 2. Second CIC (shared)
+
+- N=6, decimating by 5, 10 or 20 to 5× the output rate (960 kHz at 192k).
+- Its nulls sit at multiples of 960 kHz, the centers of the bands that would
+  fold onto the final band. Around each null it rejects more than 100 dB over
+  ±96 kHz: −113 dB at 864 kHz, the worst point (panel 1 of the chart).
+- It droops 0.8 dB by 96 kHz; the FIR is designed to undo that.
+- 75.43 introduced N=6 (stock and 75.22 use N=4) for deeper rejection around
+  the nulls.
+
+### 3. x2/5 FIR (shared)
+
+- "x2/5" means the FIR changes the rate by 2/5: 960 kHz in, 384 kHz out at
+  192k. Conceptually it inserts a zero between samples (1.92 MHz), filters,
+  and keeps every 5th output. In practice it is **polyphase**: it only
+  computes the outputs it keeps, and the inserted zeros contribute nothing, so
+  each output uses only every other tap (79 or 78 of the 157 multiplies).
+- Its job is narrow: flat to 96 kHz (with the CIC droop corrected), and
+  −93 dB or better from 280 kHz. Everything from 280 to 480 kHz would fold
+  onto the half-band's passband and transition when the rate drops to 384
+  kHz (panel 2, shaded).
+- **Between 96 and 280 kHz it doesn't care.** The response wanders there
+  (panel 2), because the half-band removes those frequencies next. Leaving
+  that transition wide is what keeps the FIR to 157 taps.
+- It keeps 4 extra fraction bits for the half-band.
+
+### 4. IIR half-band (shared)
+
+- Halves the rate: 384 kHz in, 192 kHz out at 192k.
+- Flat within 0.01 dB to 94 kHz, −3 dB at 96 kHz, and −98 dB or better from
+  102 kHz (panel 3). This is the sharp edge of the whole chain.
+- **Half-band** means the filter is symmetric about a quarter of its input
+  rate. That symmetry makes it cheap: written as two branches that alternate
+  between input samples, each branch is a chain of simple all-pass sections.
+- **All-pass sections.** Each section is y[m] = x[m−1] + β·(x[m] − y[m−1]),
+  one multiply. Branch 0 has 6 sections, branch 1 has 5, and the output is the
+  average of the two branches. The 11 β coefficients make an order-21
+  elliptic filter. That's 10 multiplies per output sample (the first section
+  has β=0, a plain delay).
+- **Why an IIR here.** A FIR (finite impulse response) filter with an edge
+  this sharp would need hundreds of taps. SteveH's protocol-2 code has a
+  linear-phase half-band FIR of 256 taps (128 multiplies per output) for this
+  job. The IIR (infinite impulse response, it feeds its own output back) does
+  it in 10, which is what lets it fit beside 12 receivers.
+- **The cost of an IIR.**
+  - Its phase isn't linear near the band edge, so signals within a few kHz
+    of the edge are delayed slightly differently from the rest.
+  - A tone right at the edge rings for about 1.5 ms after it starts.
+  - Neither is audible on SSB or CW, and neither matters inside the band.
+- **Fixed point.** 4 fraction bits below the 24-bit output, 31-bit state
+  (the worst-case gain inside a branch is 6.7), β in 17-bit fractions. Each
+  product is truncated toward zero. Rounding instead would leave small
+  limit cycles (the output buzzing by 1–3 LSB after the signal stops);
+  truncation toward zero leaves none. Its added noise is 27 dB below the
+  rounding noise already in the 18-bit CIC output.
+
+### 384 ksps
+
+At 384k the FIR uses a second coefficient set (stored in the same ROM),
+designed for a 384 kHz output, and the half-band passes its input straight
+through. This path is bit-identical to 75.43.
+
+Idea C can't extend to 384k:
+- To add a half-band there, the FIR would have to run at 768 kHz, twice as
+  often, and the 12 FIR units don't have the clocks for that.
+- At 384k the CIC 2 image at 960 − f kHz folds in before any FIR can remove
+  it, limiting rejection to about −83 dBc at the band edge anyway.
+
+## The whole chain against 75.43 and stock
+
+![Whole chain at 192 ksps](img/rx12/chain_192k.png)
+
+- **Stock `hl2b5up_cicrx`** (10 receivers, master): CICs only, no FIR. It
+  droops from the start (−3 dB at about 44 kHz), and carriers just outside
+  the band fold in at about −17 dBc by design (−21 dBc measured).
+- **75.43**: the FIR flattens it to about ±80 kHz, then it rolls off (−3 dB
+  at 86.4 kHz). A small leak near 285 kHz (−67 dB) folds onto the band edge.
+- **75.50**: flat to 95 kHz, −3 dB at 96 kHz, and −96 dB or lower from
+  102.5 kHz on.
+
+The same comparison across all four rates (design, one side of the band):
+
+![Design bandwidth across rates](img/rx12/ideac_vs_stock.png)
+
+## How the sharing works
+
+The shared stages run on the 76.8 MHz clock and take turns:
+
+- **CIC 2** reads each stream's integrators from block RAM, updates them, and
+  writes them back, one stream per clock. Two lanes of 12 streams.
+- **FIR**: 12 units, each with one 18×18 multiplier, each serving 2 streams.
+  Each stream's recent samples (a 128-sample ring) live in block RAM. All units step through the taps together and share one coefficient
+  ROM. A run of 2 streams × 79 taps takes 158 clocks.
+- **Half-band**: one unit for all 24 streams, one multiply per clock. A run
+  does one all-pass section for every stream, then the next section: about
+  150 clocks per input sample.
+
+Clock budget at 192 ksps (76.8 MHz clock):
+
+| Stage | Has to start every | Takes |
+|---|---|---|
+| CIC 2 output | 80 clocks (960 kHz) | 24 streams, pipelined |
+| FIR run | 160 or 240 clocks (alternating; 384 kHz on average) | 158 clocks |
+| Half-band run | 160 or 240 clocks | about 150 clocks |
+
+192k is the tightest; at 96k and 48k there is 2× and 4× more time.
+
+## FPGA cost
+
+| | 75.50 | 75.43 |
+|---|---|---|
+| Logic elements | 20,556 of 22,320 (92%) | 86% |
+| M9K block RAMs | 57 of 66 | not recorded |
+| 9-bit multiplier elements | 84 of 132 (64%) | 61% |
+| Timing (76.8 MHz clock) | met, +0.36 ns, seed 1 | met |
+
+At 92% there is no room for the transmitter in this build.
+
+## Verification
+
+- **Simulation, bit for bit.** The RTL is checked against a Python model of
+  each stage in cocotb:
+  - the half-band alone (`gateware/sim_cocotb/hb_iir`);
+  - the whole CIC 2 / FIR / half-band chain at every rate, including rate
+    switches and saturation (`sim_cocotb/cic_fir`, `HB=1`);
+  - the production `radio.v` with all 12 receivers (`sim_cocotb/many_rx`,
+    `CHAIN=cicfirhb`).
+
+  The 75.22 and 75.43 regressions still pass unchanged.
+- **Bench.** A tinySA carrier into the RX port, with the radio swept across
+  it (`software/hermeslite/poke_rx.py --sweep`). Measured (dots) against the
+  design (lines):
+
+![Measured sweeps, 75.50 against 75.42/43](img/rx12/sweep7550.png)
+
+- **Band edge in detail.** In 0.25 kHz steps at 192k, both edges, every point
+  is within 0.3 dB of the design down to −75 dBc. Below about −90 dBc the
+  tinySA's own noise sets the floor, not the radio:
+
+![Band edge fine sweep](img/rx12/edge7550.png)
+
+| Rate | −1 dB | −3 dB (design) |
+|---|---|---|
+| 192 ksps | 95.56 kHz | 96.03 kHz (96.00) |
+| 96 ksps | 47.80 kHz | 48.03 kHz (48.00) |
+| 48 ksps | 23.92 kHz | 24.03 kHz (24.00) |
+| 384 ksps | 173.6 kHz | 181.0 kHz (181.0) |
+
+- **Quisk.** 12 receivers at 384 ksps ran with no lost packets (278 Mbit/s).
+  Quisk's main thread used about 84% of one CPU core. The panadapter is flat
+  to the edges at 48, 96 and 192k.
+
+## Where things are
+
+| What | File |
+|---|---|
+| Mixer | `gateware/rtl/nco/mix2.v` |
+| CIC 1 | `gateware/rtl/radio_openhpsdr1/receiver_ciconly.v` (`cic_s1`) |
+| CIC 2 and FIR | `gateware/rtl/radio_openhpsdr1/cic_fir_shared.v` |
+| Half-band | `gateware/rtl/radio_openhpsdr1/hb_iir_shared.v` |
+| Wiring | `gateware/rtl/radio_openhpsdr1/radio.v` |
+| FIR coefficients | `gateware/sim_cocotb/cic_fir/designC.py` |
+| Half-band design | `gateware/sim_cocotb/hb_iir/design_hb.py` |
+| Build | `gateware/variants/hl2b5up_cicfir12_hb` |
+| Charts on this page | `markdown/img/rx12/plot_rx12.py` (the measured charts come from `poke_rx.py` logs) |
+
+## Words used on this page
+
+- **Decimate:** keep every Mth sample, dividing the rate by M.
+- **Nyquist:** half the sample rate; a complex (I/Q) stream at 192 ksps
+  covers −96 to +96 kHz.
+- **dBc:** decibels relative to the carrier.
+- **CIC:** cascaded integrator-comb filter, a multiplier-free decimator.
+- **FIR:** finite impulse response filter; a weighted sum of past inputs.
+- **IIR:** infinite impulse response filter; it also feeds back past outputs.
+- **Polyphase:** computing only the outputs a decimator keeps.
+- **Half-band:** a filter whose response is symmetric about a quarter of its
+  sample rate, so it can be split into two cheap branches.
+- **All-pass section:** a one-multiply IIR section that changes only phase;
+  two branches of them, averaged, make the half-band's magnitude response.
+- **M9K:** the FPGA's 9-kilobit block RAM.
