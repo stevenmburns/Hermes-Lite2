@@ -134,7 +134,7 @@ always @(posedge clk) begin
     case (cmd_addr)
       6'h00: begin
         // Shift no of receivers by speed
-        set_bs_cnt <= ((cmd_data[7:3] + 1'b1) << cmd_data[25:24]);
+        set_bs_cnt <= ((cmd_data[6:3] + 1'b1) << cmd_data[25:24]);
       end
 
       6'h09: begin
