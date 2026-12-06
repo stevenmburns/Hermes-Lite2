@@ -99,6 +99,7 @@ module control (
 );
 
 parameter     VERSION_MAJOR = 8'h0;
+parameter     NT = 1;          // 0: receive-only, never key (PTT and CW inputs ignored)
 parameter     UART = 0;
 parameter     ATU = 0;
 parameter     FAN = 0;
@@ -354,7 +355,7 @@ assign io_led_adc100 = (slave_link_running | run) ? led_d5 : ~(ad9866up & good_f
 // Clear status
 always @(posedge clk) rxclrstatus <= ~rxclrstatus;
 
-assign int_tx_on = (tx_on | ext_ptt ) & ~ext_txinhibit & run & temp_enabletx;
+assign int_tx_on = (NT != 0) & (tx_on | ext_ptt ) & ~ext_txinhibit & run & temp_enabletx;
 
 // Keep the PA gate-bias LDO (U19) on whenever the PA is enabled, so the bias is already settled at
 // key-down. The drain supply (pwr_envpa) still switches with TX, so the PA draws no current in receive.

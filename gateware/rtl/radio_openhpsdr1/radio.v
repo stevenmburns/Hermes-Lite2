@@ -881,9 +881,17 @@ end
 */
 
 generate if (NT == 0) begin
-  // No transmit
+  // No transmit (receive-only builds): never key, whatever PTT, CW key or the
+  // host asks. control.v also gates its own PTT path with NT.
   assign tx_tready = 1'b0;
   assign tx_data_dac = 12'h000;
+  assign tx_on = 1'b0;
+  assign cw_on = 1'b0;
+  assign cw_profile = 19'h0;
+  assign tx_twait = 1'b0;
+  assign tx_envelope_pwm_out = 1'b0;
+  assign tx_envelope_pwm_out_inv = 1'b1;
+  assign lr_tready = 1'b0;
 
 end else begin
 
