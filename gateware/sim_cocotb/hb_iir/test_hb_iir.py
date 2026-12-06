@@ -41,6 +41,7 @@ async def run(dut, U, period=200):
     """U: NS x n inputs. Returns NS x n/2 RTL outputs."""
     cocotb.start_soon(Clock(dut.clock, 13, unit="ns").start())
     dut.in_strobe.value = 0
+    dut.bypass.value = 0
     dut.in_data.value = 0
     got = []
     strobes = 0

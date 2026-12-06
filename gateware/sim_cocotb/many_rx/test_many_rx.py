@@ -5,7 +5,9 @@ mapping, the frequency-register decode, the per-channel arrays and the
 upstream multiplexer are the production code. CHAIN picks the receiver:
 "full" (cic, varcic_mem, firX8R8), "cic" (receiver_ciconly.v, the
 hl2b5up_cicrx chain, fixed 192 ksps), "cicshared" (the same with one shared
-second CIC) or "cicfir" (cic_fir_shared: second CIC to 960 kHz and a /5 FIR).
+second CIC), "cicfir" (cic_fir_shared: second CIC to 960 kHz and a /5 FIR) or
+"cicfirhb" (hl2b5up_cicfir12_hb, idea C: 6th-order second CIC, x2/5 narrow FIR,
+then the IIR half-band hb_iir_shared).
 
 The tests rely on retuning instead of a bit-exact model. The chain arithmetic
 is already checked bit-exactly by rx_chain (CALCTYPE 3) and the sincos bench
@@ -222,6 +224,12 @@ def _fir_coefs():
 
 FIR_H = _fir_coefs() if CHAIN == "cicfir" else None
 
+if CHAIN == "cicfirhb":
+    import sys
+    os.environ["CIC_N"] = "6"
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "cic_fir"))
+    import designC
+
 
 def cic_response_db(offset):
     """Analytic gain of receiver_ciconly.v: CIC N=4 R=16, then N=4 R=25.
@@ -231,7 +239,9 @@ def cic_response_db(offset):
         if abs(np.sin(x)) < 1e-15:
             return 1.0
         return abs(np.sin(r * x) / (r * np.sin(x))) ** n
-    if CHAIN == "cicfir":
+    if CHAIN == "cicfirhb":
+        h = stage(offset, FS, 16, 4) * designC.chain_gain_bench(offset, 1)
+    elif CHAIN == "cicfir":
         k = np.arange(len(FIR_H))
         fir = abs(np.exp(-2j * np.pi * offset / 960e3 * k) @ FIR_H) / FIR_H.sum()
         h = stage(offset, FS, 16, 4) * stage(offset, FS / 16, 5, 4) * fir
@@ -375,7 +385,7 @@ async def test_frequency_response(dut):
         for o, rel, want in rows:
             if want > -90:
                 assert abs(rel - want) < 0.2, f"{o} Hz: {rel:.2f} vs {want:.2f}"
-            if CHAIN == "cicfir" and o >= 125_000:
+            if CHAIN in ("cicfir", "cicfirhb") and o >= 125_000:
                 assert rel < -80, f"alias from {o} Hz only {rel:.1f} dB down"
     else:
         for o, rel in zip(offsets, [m - ref for m in measured]):

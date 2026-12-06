@@ -16,6 +16,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 RSEL_R = {0: 5, 1: 10, 2: 20}
 RATE_RSEL = {0: 2, 1: 1, 2: 0, 3: 0}          # rx_rate -> rsel
 N2 = int(os.environ.get('CIC_N', '4'))
+# HB=1: the CIC_FIR_HB build (idea C, designC.py): x2/5 at every rate, the narrow
+# set below 384k followed by hb_iir_shared (../hb_iir/model_hb.py), which
+# passes 384k through.
+HB = os.environ.get('HB', '0') == '1'
+assert not HB or N2 == 6, 'HB=1 needs CIC_N=6' 
 SUFFIX = '' if N2 == 4 else '_n6'
 # Per order: input shift per rsel (R^N * 2^shift is the same at every rate), the
 # integrators' kept widths (each keeps the frame's top bits) and the low bits each
@@ -120,18 +125,58 @@ def cic2_dec_frames(n, rsel_req, c0, rsel0=0):
 
 def fir_runs(n_cic, d0, fm_req):
     """RTL run schedule. d0: CIC outputs mod 5 before output 0. fm_req: per CIC
-    output, True if rx_rate is 3 when it is written. Returns (i, fm, parity) per run:
-    i the newest CIC output it reads."""
+    output, True if rx_rate is 3 when it is written. Returns (i, fm, parity, nb) per
+    run: i the newest CIC output it reads, nb the narrow set (HB builds below 384k).
+    HB builds run x2/5 at every rate and take nb where the others take fm."""
     req = np.broadcast_to(np.asarray(fm_req, dtype=bool), (n_cic,))
-    runs, d, fm = [], d0, False
+    runs, d, fm, nb = [], d0, HB, HB
     for i in range(n_cic):
         if d == 4:
-            fm = bool(req[i])
-            runs.append((i, fm, 0))
+            if HB:
+                nb = not bool(req[i])
+            else:
+                fm = bool(req[i])
+            runs.append((i, fm, 0, nb))
         elif fm and d == 1:
-            runs.append((i, fm, 1))
+            runs.append((i, fm, 1, nb))
         d = 0 if d == 4 else d + 1
     return runs
+
+
+def load_coefsC():
+    with open(os.path.join(HERE, 'coefsC_n6.txt')) as fp:
+        shift = int(fp.readline().split()[2])
+        h = np.array([int(l) for l in fp if l.strip()], dtype=np.int64)
+    return h, shift
+
+
+HBF = 4                                   # fraction bits the FIR keeps for the half-band
+
+
+def hb_stage(y, runs, hb0=0):
+    """hb_iir_shared on FIR results y (streams x runs, HBF fraction bits): bypass runs
+    (nb False) give y >> HBF; filtered runs alternate branch 0 / branch 1 starting
+    with branch hb0, and each branch-0 run gives an output. Returns streams x outputs."""
+    import sys
+    sys.path.insert(0, os.path.join(HERE, '..', 'hb_iir'))
+    import model_hb as mh
+    assert mh.F == HBF
+    out = []
+    for row in y:
+        a0, a1 = mh.Branch(mh.B0), mh.Branch(mh.B1)
+        ph, o = hb0, []
+        for v, run in zip(row.tolist(), runs):
+            if not run[3]:
+                o.append(v >> HBF)
+                continue
+            if ph == 0:
+                r0 = a0.step(v)
+                o.append(max(-(1 << 23), min((1 << 23) - 1, (r0 + a1.yd[-1] + (1 << HBF)) >> (HBF + 1))))
+            else:
+                a1.step(v)
+            ph ^= 1
+        out.append(o)
+    return np.array(out, dtype=np.int64)
 
 
 def sat24(acc, shift):
@@ -146,17 +191,27 @@ def fir_mixed(z, d0, fm_req, ns=None):
     ns = z.shape[0] if ns is None else ns
     h1, s1 = load_coefs()
     h4, s4 = load_coefs384()
+    if HB:
+        hc, sc = load_coefsC()
+        assert sc == s4
     runs = fir_runs(z.shape[1], d0, fm_req)
     out = np.zeros((z.shape[0], len(runs)), dtype=np.int64)
     zp = np.concatenate((np.zeros((z.shape[0], 256), dtype=np.int64), z), axis=1)
-    for r, (i, fm, par) in enumerate(runs):
-        if fm:
+    for r, (i, fm, par, nb) in enumerate(runs):
+        if nb:
+            h, sh = hc[par::2], s4
+        elif fm:
             h, sh = h4[par::2], s4
         else:
             h, sh = h1, s1
         win = zp[:, i + 256 - np.arange(len(h))]        # z[i - m]
         acc = win @ h
-        y = sat24(acc, sh)
+        if HB:
+            # kept at sh - HBF; narrow runs round there, 384k runs at sh
+            rnd = 1 << (sh - (HBF if nb else 0) - 1)
+            y = np.clip((acc + rnd) >> (sh - HBF), -(1 << (23 + HBF)), (1 << (23 + HBF)) - 1)
+        else:
+            y = sat24(acc, sh)
         out[:, r] = y
     return out, runs
 
@@ -167,7 +222,7 @@ def fir_mixed(z, d0, fm_req, ns=None):
 FM_LAG = 4 if N2 == 4 else 5
 
 
-def chain_all(X, c0, d0, rates, ns=None, fm_lag=FM_LAG):
+def chain_all(X, c0, d0, rates, ns=None, fm_lag=FM_LAG, hb0=0):
     """Whole block for streams X (streams x frames). rates: rx_rate per frame
     (or one value), as the RTL's CIC samples it; the FIR mode is read fm_lag
     frames after each decimation frame. Returns (outputs streams x runs, runs)."""
@@ -177,4 +232,7 @@ def chain_all(X, c0, d0, rates, ns=None, fm_lag=FM_LAG):
     req = np.array([RATE_RSEL[int(r)] for r in rates])
     z = cic2(X, c0, req)
     frames = cic2_dec_frames(n, req, c0)
-    return fir_mixed(z, d0, rates[np.minimum(frames + fm_lag, n - 1)] == 3, ns)
+    y, runs = fir_mixed(z, d0, rates[np.minimum(frames + fm_lag, n - 1)] == 3, ns)
+    if HB:
+        return hb_stage(y, runs, hb0), runs
+    return y, runs

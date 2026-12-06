@@ -151,13 +151,22 @@ module cic_fir_shared #(
 
   // Coefficients for both modes in one M9K: the /5 FIR at 0.., the x2/5 FIR at 256..
   (* romstyle = "M9K" *) reg [17:0] crom [0:511];
-`ifdef CIC_N6
+`ifdef CIC_FIR_HB
+  `include "cic_fir_crom_hb.vh"
+`elsif CIC_N6
   `include "cic_fir_crom_n6.vh"
 `else
   `include "cic_fir_crom.vh"
 `endif
   // The x2/5 FIR has a smaller shift; its products are scaled up to FIR_SHIFT.
   localparam D384 = FIR_SHIFT - FIR384_SHIFT;
+  // CIC_FIR_HB: the FIR keeps HBF fraction bits under the 24-bit LSB for hb_iir_shared.
+`ifdef CIC_FIR_HB
+  localparam HBF = 4;
+`else
+  localparam HBF = 0;
+`endif
+  localparam OW = 24 + HBF;
 
   // Pad the CIC output so every unit has S streams; extra streams read zero.
   wire [NSP*18-1:0] fir_in;
@@ -181,7 +190,17 @@ module cic_fir_shared #(
   // CIC output of a group, where both modes start a run: /5 runs there; x2/5
   // runs there (even taps) and after the 2nd output (odd taps), so outputs come
   // 2 and 3 CIC outputs (160 and 240 clocks) apart.
+  // CIC_FIR_HB (idea C): x2/5 at every rate. Below 384k the FIR runs at twice
+  // the output rate with the narrow set (crom 0..), and hb_iir_shared halves it;
+  // at 384k it uses the 384k set (crom 256..) and the half-band passes it through.
+  // nb (narrow) is taken from rx_rate where fm would be.
+`ifdef CIC_FIR_HB
+  reg       fm = 1'b1;
+  reg       nb = 1'b1;
+`else
   reg       fm = 1'b0;
+  wire      nb = 1'b0;
+`endif
 
   always @(posedge clock) begin
     run_go <= 1'b0;
@@ -195,7 +214,11 @@ module cic_fir_shared #(
         dcnt   <= (dcnt == 3'd4) ? 3'd0 : dcnt + 3'd1;
         run_go <= (dcnt == 3'd4) || (fm && dcnt == 3'd1);
         run_par <= (dcnt == 3'd1);
+`ifdef CIC_FIR_HB
+        if (dcnt == 3'd4) nb <= (rate != 2'd3);
+`else
         if (dcnt == 3'd4) fm <= (rate == 2'd3);
+`endif
       end
       wr_j <= wr_j + 2'd1;
     end
@@ -210,9 +233,16 @@ module cic_fir_shared #(
   reg [1:0] jlast = 2'd0;
   reg [6:0] klast = 7'd0;
   reg       par = 1'b0;
+  reg       nb_run = 1'b0;                       // nb of the run in progress
+  reg       nb_done = 1'b0;                      // nb of the last run to finish
 
   wire klast_hit = (rk == klast);
   wire rlast = run && (rj == jlast) && klast_hit;
+
+  always @(posedge clock) begin
+    if (run_go) nb_run <= nb;
+    if (rlast) nb_done <= nb_run;
+  end
 
   always @(posedge clock) begin
     if (run_go) begin
@@ -241,13 +271,16 @@ module cic_fir_shared #(
   // Pipeline: t0 address, t1 RAM/ROM out, t2 product, t3 accumulate,
   // t4 shift, saturate and store.
   reg signed [17:0] coef_q = 18'sd0;
-  wire [8:0] caddr = fm ? 9'd256 + {1'b0, rk, par} : {2'b00, rk};
+  wire [8:0] caddr = nb ? {1'b0, rk, par} : fm ? 9'd256 + {1'b0, rk, par} : {2'b00, rk};
   reg        v1 = 1'b0, v2 = 1'b0;
   reg        f1 = 1'b0, f2 = 1'b0;               // first tap
   reg        l1 = 1'b0, l2 = 1'b0;               // last tap
   reg [1:0]  j1 = 2'd0, j2 = 2'd0;
   reg        fin_strobe = 1'b0;
   reg        fin_d = 1'b0;
+`ifdef CIC_FIR_HB
+  wire       hb_strobe;
+`endif
 
   always @(posedge clock) begin
     coef_q <= crom[caddr];
@@ -257,10 +290,14 @@ module cic_fir_shared #(
     j1 <= rj;              j2 <= j1;
     fin_strobe <= v2 && l2 && (j2 == jlast);
     fin_d      <= fin_strobe;               // the unit stores its result a clock after the sum
+`ifdef CIC_FIR_HB
+    out_strobe <= hb_strobe;
+`else
     out_strobe <= fin_d;
+`endif
   end
 
-  wire [NSP*24-1:0] fir_out;
+  wire [NSP*OW-1:0] fir_out;
 
   generate
     for (g = 0; g < UNITS; g = g + 1) begin : UNIT
@@ -276,7 +313,7 @@ module cic_fir_shared #(
           assign wsel[j] = 18'd0;
         end
       end
-      cic_fir_unit #(.S(S), .SHIFT(FIR_SHIFT), .D384(D384)) unit (
+      cic_fir_unit #(.S(S), .SHIFT(FIR_SHIFT), .D384(D384), .HBF(HBF)) unit (
         .clock  (clock),
         .wr_en  (wr_run),
         .wr_addr({wr_j, wp}),
@@ -284,18 +321,36 @@ module cic_fir_shared #(
         .raddr  (raddr),
         .coef   (coef_q),
         .fm     (fm),
+        .nb     (nb_run),
         .v2(v2), .f2(f2), .l2(l2), .j2(j2),
-        .out_data(fir_out[g*S*24 +: S*24])
+        .out_data(fir_out[g*S*OW +: S*OW])
       );
     end
   endgenerate
 
   // Stream s is unit s % UNITS, slot s / UNITS.
+  wire [NS*OW-1:0] fir_data;
   generate
     for (g = 0; g < NS; g = g + 1) begin : OUTMAP
-      assign out_data[g*24 +: 24] = fir_out[((g % UNITS)*S + g / UNITS)*24 +: 24];
+      assign fir_data[g*OW +: OW] = fir_out[((g % UNITS)*S + g / UNITS)*OW +: OW];
     end
   endgenerate
+
+`ifdef CIC_FIR_HB
+  // fin_d: every FIR result is in place. The half-band reads them in its first
+  // pass (NS + 1 clocks); the FIR overwrites them no sooner than about 80 clocks on.
+  hb_iir_shared #(.NS(NS), .F(HBF)) hb (
+    .clock     (clock),
+    .in_strobe (fin_d),
+    .bypass    (~nb_done),
+    .in_data   (fir_data),
+    .out_strobe(hb_strobe),
+    .out_data  (out_data),
+    .overrun   ()
+  );
+`else
+  assign out_data = fir_data;
+`endif
 
 endmodule
 
@@ -304,7 +359,8 @@ endmodule
 module cic_fir_unit #(
   parameter S = 3,
   parameter SHIFT = 13,
-  parameter D384 = 2                      // 384 mode: products scaled up by 2^D384
+  parameter D384 = 2,                     // 384 mode: products scaled up by 2^D384
+  parameter HBF = 0                       // fraction bits kept under the 24-bit LSB (CIC_FIR_HB: 4)
 ) (
   input                    clock,
   input                    wr_en,
@@ -313,10 +369,13 @@ module cic_fir_unit #(
   input      [8:0]         raddr,
   input  signed [17:0]     coef,          // already registered, aligned with RAM output
   input                    fm,            // 384 mode: scale products
+  input                    nb,            // narrow set: round at SHIFT - HBF, else at SHIFT
   input                    v2, f2, l2,    // product stage: valid, first tap, last tap
   input      [1:0]         j2,            // product stage: stream
-  output reg [S*24-1:0]    out_data = {S*24{1'b0}}
+  output reg [S*(24+HBF)-1:0] out_data = {S*(24+HBF){1'b0}}
 );
+  localparam OW = 24 + HBF;
+  localparam OSH = SHIFT - HBF;
 
   (* ramstyle = "M9K" *) reg [17:0] mem [0:511];
   integer k;
@@ -335,20 +394,25 @@ module cic_fir_unit #(
   // acc_next is the sum including this product; on the last tap it is the
   // result. Each sum starts from the rounding constant, so rounding costs no
   // adder, and the result is registered before it is shifted and saturated.
-  localparam signed [43:0] RND = 44'sd1 <<< (SHIFT - 1);
+  // With HBF > 0 the result is always taken at SHIFT - HBF. In the narrow
+  // (half-band) runs it is rounded there; in 384k runs it is rounded at SHIFT,
+  // so dropping the HBF fraction bits afterwards (hb_iir_shared's bypass) gives
+  // exactly the HBF = 0 output.
+  localparam signed [43:0] RND  = 44'sd1 <<< (SHIFT - 1);
+  localparam signed [43:0] RNDN = 44'sd1 <<< (OSH - 1);
   wire signed [43:0] prod_e   = {{8{prod[35]}}, prod};
-  wire signed [43:0] acc_next = (f2 ? RND : acc) + (fm ? (prod_e <<< D384) : prod_e);
+  wire signed [43:0] acc_next = (f2 ? ((nb && HBF != 0) ? RNDN : RND) : acc) + (fm ? (prod_e <<< D384) : prod_e);
 
   reg signed [43:0] res = 44'sd0;
   reg [1:0]         res_j = 2'd0;
   reg               res_v = 1'b0;
 
-  // res >> SHIFT keeps 44 - SHIFT bits; the limits are the 24-bit extremes at that width.
-  wire signed [43:0]       ysh = res >>> SHIFT;
-  wire signed [43-SHIFT:0] y   = ysh[43-SHIFT:0];
-  localparam signed [43-SHIFT:0] YMAX = $signed({{(20 - SHIFT){1'b0}}, 24'h7fffff});
-  localparam signed [43-SHIFT:0] YMIN = $signed({{(20 - SHIFT){1'b1}}, 24'h800000});
-  wire [23:0] ysat = (y > YMAX) ? 24'h7fffff : (y < YMIN) ? 24'h800000 : y[23:0];
+  // res >> OSH keeps 44 - OSH bits; the limits are the OW-bit extremes at that width.
+  wire signed [43:0]     ysh = res >>> OSH;
+  wire signed [43-OSH:0] y   = ysh[43-OSH:0];
+  localparam signed [43-OSH:0] YMAX = (44'sd1 <<< (OW - 1)) - 1;
+  localparam signed [43-OSH:0] YMIN = -(44'sd1 <<< (OW - 1));
+  wire [OW-1:0] ysat = (y > YMAX) ? YMAX[OW-1:0] : (y < YMIN) ? YMIN[OW-1:0] : y[OW-1:0];
 
   always @(posedge clock) begin
     if (v2) acc <= acc_next;
@@ -357,7 +421,7 @@ module cic_fir_unit #(
       res   <= acc_next;
       res_j <= j2;
     end
-    if (res_v) out_data[res_j*24 +: 24] <= ysat;
+    if (res_v) out_data[res_j*OW +: OW] <= ysat;
   end
 
 endmodule

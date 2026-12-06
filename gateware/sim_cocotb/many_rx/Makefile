@@ -65,8 +65,16 @@ COMPILE_ARGS += +define+CIC_SHARED=1 +define+CIC_FIR=1
 COMPILE_ARGS += +incdir+$(TOPDIR)/radio_openhpsdr1
 # The coefficients are an include, which Verilator's build does not track.
 CUSTOM_COMPILE_DEPS += $(TOPDIR)/radio_openhpsdr1/cic_fir_coefs.vh
+else ifeq ($(CHAIN),cicfirhb)
+# hl2b5up_cicfir12_hb (idea C): CIC_N6, x2/5 FIR at every rate, then hb_iir_shared.
+VERILOG_SOURCES += $(TOPDIR)/radio_openhpsdr1/receiver_ciconly.v
+VERILOG_SOURCES += $(TOPDIR)/radio_openhpsdr1/cic_fir_shared.v
+VERILOG_SOURCES += $(TOPDIR)/radio_openhpsdr1/hb_iir_shared.v
+COMPILE_ARGS += +define+CIC_SHARED=1 +define+CIC_FIR=1 +define+CIC_N6=1 +define+CIC_FIR_HB=1
+COMPILE_ARGS += +incdir+$(TOPDIR)/radio_openhpsdr1
+CUSTOM_COMPILE_DEPS += $(wildcard $(TOPDIR)/radio_openhpsdr1/cic_fir_crom_hb.vh $(TOPDIR)/radio_openhpsdr1/cic_fir_coefs_n6.vh)
 else
-$(error CHAIN must be full, cic, cicshared or cicfir)
+$(error CHAIN must be full, cic, cicshared, cicfir or cicfirhb)
 endif
 
 ifneq ($(TX),)

@@ -14,6 +14,13 @@
 // every stream's output, (r0 + r1) / 2, where r1 is branch 1's latest result.
 // So out_strobe comes after every second in_strobe.
 //
+// bypass (sampled with in_strobe): a run timed as branch 0's that carries
+// in_data through the carry RAM unchanged and writes in_data >> F (the F
+// fraction bits dropped) to out_data, leaving the filter state alone. Its
+// out_strobe comes at the same point as a filtered run's, so out_data's hold
+// time is the same across a switch. The branch order counts only filtered
+// inputs. cic_fir_shared uses it at 384k.
+//
 // Each section: y[m] = x[m-1] + T(b * (x[m] - y[m-1])), b in Q0.17, where T
 // truncates toward zero. Rounding to nearest there leaves limit cycles of 1 to
 // 3 output LSBs after the input stops; truncation toward zero leaves none and
@@ -44,6 +51,7 @@ module hb_iir_shared #(
 ) (
   input                       clock,
   input                       in_strobe,
+  input                       bypass,     // with in_strobe: pass in_data through (dropping F bits)
   input      [NS*(24+F)-1:0]  in_data,    // stream s at [s*(24+F) +: 24+F], signed
   output reg                  out_strobe = 1'b0,
   output reg [NS*24-1:0]      out_data = {NS*24{1'b0}},
@@ -79,6 +87,7 @@ module hb_iir_shared #(
   reg          phase = 1'b0;              // branch of the next input
   reg          busy = 1'b0;
   reg          br = 1'b0;
+  reg          byp = 1'b0;
   reg  [2:0]   k = 3'd0;
   reg  [SW-1:0] s = {SW{1'b0}};
   wire [2:0]   klast = br ? 3'd4 : 3'd5;
@@ -87,8 +96,9 @@ module hb_iir_shared #(
     if (in_strobe) begin
       if (busy) overrun <= 1'b1;
       busy  <= 1'b1;
-      br    <= phase;
-      phase <= ~phase;
+      byp   <= bypass;
+      br    <= phase & ~bypass;
+      if (!bypass) phase <= ~phase;
       k     <= 3'd0;
       s     <= {SW{1'b0}};
     end else if (busy) begin
@@ -121,7 +131,7 @@ module hb_iir_shared #(
   wire [AW-1:0] a_ym1 = br ? a0 : {3'd4, s};
 
   // write port (stage 4)
-  reg           v4 = 1'b0, br4 = 1'b0, out4 = 1'b0;
+  reg           v4 = 1'b0, br4 = 1'b0, out4 = 1'b0, byp4 = 1'b0;
   reg  [AW-1:0] a4 = {AW{1'b0}};
   reg  [SW-1:0] s4 = {SW{1'b0}};
   reg  signed [W-1:0] x4 = {W{1'b0}}, y4 = {W{1'b0}}, r14 = {W{1'b0}};
@@ -131,16 +141,16 @@ module hb_iir_shared #(
     ym0_q <= ym0[a0];
     ym1_q <= ym1[a_ym1];
     cm_q  <= cm[s];
-    if (v4) begin
+    if (v4 & ~byp4) begin
       xm[{br4, a4}] <= x4;
       if (br4) ym1[a4] <= y4; else ym0[a4] <= y4;
-      cm[s4] <= y4;
     end
+    if (v4) cm[s4] <= y4;
   end
 
   //--------------------------------------------------------------- datapath
   // stage 1: RAM data out
-  reg           v1 = 1'b0, br1 = 1'b0, first1 = 1'b0, out1 = 1'b0;
+  reg           v1 = 1'b0, br1 = 1'b0, first1 = 1'b0, out1 = 1'b0, byp1 = 1'b0;
   reg  [AW-1:0] a1 = {AW{1'b0}};
   reg  [SW-1:0] s1 = {SW{1'b0}};
   reg  signed [IW-1:0] in1 = {IW{1'b0}};
@@ -150,6 +160,7 @@ module hb_iir_shared #(
     br1    <= br;
     first1 <= (k == 3'd0);
     out1   <= ~br & (k == klast);
+    byp1   <= byp;
     a1     <= a0;
     s1     <= s;
     in1    <= (s < NS) ? in_data[s*IW +: IW] : {IW{1'b0}};
@@ -159,24 +170,24 @@ module hb_iir_shared #(
   wire signed [W-1:0] yd1 = br1 ? ym1_q : ym0_q;
 
   // stage 2: d = x - y[m-1]
-  reg           v2 = 1'b0, br2 = 1'b0, out2 = 1'b0;
+  reg           v2 = 1'b0, br2 = 1'b0, out2 = 1'b0, byp2 = 1'b0;
   reg  [AW-1:0] a2 = {AW{1'b0}};
   reg  [SW-1:0] s2 = {SW{1'b0}};
   reg  signed [W-1:0] x2 = {W{1'b0}}, xd2 = {W{1'b0}}, d2 = {W{1'b0}}, r12 = {W{1'b0}};
   reg  signed [17:0]  b2 = 18'sd0;
   always @(posedge clock) begin
-    v2 <= v1; br2 <= br1; out2 <= out1; a2 <= a1; s2 <= s1;
+    v2 <= v1; br2 <= br1; out2 <= out1; a2 <= a1; s2 <= s1; byp2 <= byp1;
     x2 <= x1; xd2 <= xm_q; d2 <= x1 - yd1; r12 <= ym1_q; b2 <= b1;
   end
 
   // stage 3: product
-  reg           v3 = 1'b0, br3 = 1'b0, out3 = 1'b0;
+  reg           v3 = 1'b0, br3 = 1'b0, out3 = 1'b0, byp3 = 1'b0;
   reg  [AW-1:0] a3 = {AW{1'b0}};
   reg  [SW-1:0] s3 = {SW{1'b0}};
   reg  signed [W-1:0]    x3 = {W{1'b0}}, xd3 = {W{1'b0}}, r13 = {W{1'b0}};
   reg  signed [W+17:0]   p3 = {(W+18){1'b0}};
   always @(posedge clock) begin
-    v3 <= v2; br3 <= br2; out3 <= out2; a3 <= a2; s3 <= s2;
+    v3 <= v2; br3 <= br2; out3 <= out2; a3 <= a2; s3 <= s2; byp3 <= byp2;
     x3 <= x2; xd3 <= xd2; r13 <= r12; p3 <= b2 * d2;
   end
 
@@ -184,8 +195,8 @@ module hb_iir_shared #(
   wire signed [W+17:0] p3t = p3 + (p3[W+17] ? {{(W+1){1'b0}}, {BQ{1'b1}}} : {(W+18){1'b0}});
   wire signed [W+17:0] q3  = p3t >>> BQ;
   always @(posedge clock) begin
-    v4 <= v3; br4 <= br3; out4 <= out3 & v3; a4 <= a3; s4 <= s3;
-    x4 <= x3; r14 <= r13; y4 <= xd3 + q3[W-1:0];
+    v4 <= v3; br4 <= br3; out4 <= out3 & v3; a4 <= a3; s4 <= s3; byp4 <= byp3;
+    x4 <= x3; r14 <= r13; y4 <= byp3 ? x3 : xd3 + q3[W-1:0];
   end
 
   // output: (r0 + r1) / 2 rounded half up, saturated to 24 bits
@@ -196,7 +207,7 @@ module hb_iir_shared #(
   wire [23:0] ysat = (yo > YMAX) ? 24'h7fffff : (yo < YMIN) ? 24'h800000 : yo[23:0];
 
   always @(posedge clock) begin
-    if (out4) out_data[s4*24 +: 24] <= ysat;
+    if (out4) out_data[s4*24 +: 24] <= byp4 ? x4[IW-1:F] : ysat;
     out_strobe <= out4 & (s4 == NS - 1);
   end
 

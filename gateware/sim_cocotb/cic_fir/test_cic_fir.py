@@ -99,12 +99,13 @@ def align(X, got, rate_options, skip):
     for ri, rates in enumerate(rate_options):
         for c0 in range(5):                    # power-up is R=5
             for q in range(5):
-                m = model.chain_all(X[:1], c0, q, rates)[0][0]
+              for hb0 in (0,):          # the half-band's branch order starts at power-up
+                m = model.chain_all(X[:1], c0, q, rates, hb0=hb0)[0][0]
                 for off in range(-3, 4):
                     a, b = skip + max(0, -off), skip + max(0, off)
                     n = min(len(g0) - a, len(m) - b)
                     if n > len(g0) - skip - 10 and np.array_equal(g0[a:a + n], m[b:b + n]):
-                        hits.append((c0, q, off, ri, a, b, n))
+                        hits.append((c0, q, off, ri, a, b, n, hb0))
     return hits
 
 
@@ -134,9 +135,9 @@ async def run(dut, X, label, rates=None, skip=0, n_out=None, gap_set=None):
     # The RTL samples the requested rate only when a decimation cycle ends, so
     # schedule shifts that land on the same boundary give the same output; the
     # phases and offset must still be unique.
-    assert len({h[:3] for h in hits}) == 1, f"{label}: expected one alignment, found {hits}"
-    c0, q, off, ri, a, b, n = hits[0]
-    m_all = model.chain_all(X, c0, q, rate_options[ri], NS)[0]
+    assert len({h[:3] + h[7:] for h in hits}) == 1, f"{label}: expected one alignment, found {hits}"
+    c0, q, off, ri, a, b, n, hb0 = hits[0]
+    m_all = model.chain_all(X, c0, q, rate_options[ri], NS, hb0=hb0)[0]
     bad = int(np.count_nonzero(got[a:a + n] != m_all[:, b:b + n].T))
     nonzero = int(np.count_nonzero(got[a:a + n]))
     dut._log.info("%s: %d outputs x %d streams compared, %d mismatches, %d nonzero; "
@@ -176,6 +177,8 @@ def worst_case_pattern():
     """A full-scale +-1 input matched to the chain's impulse response (CIC at
     4.8 MHz, then the FIR): sum|g| is 1.7 x the DC gain, so it drives the output
     past +2^23 - 1 (its inverse past -2^23), unlike any sine or square wave."""
+    if model.HB and RATE != 3:
+        return worst_case_pattern_hb()
     h, _ = model.load_coefs()
     if RATE == 3:                              # the even-tap phase, the larger sum|g|
         h = model.load_coefs384()[0][::2]
@@ -185,6 +188,35 @@ def worst_case_pattern():
     up = np.zeros(len(h) * R - (R - 1))
     up[::R] = h
     g = np.convolve(c, up)
+    return np.where(g[::-1] >= 0, (1 << 17) - 1, -(1 << 17))
+
+
+def worst_case_pattern_hb():
+    """HB builds below 384k: the chain's impulse response at 4.8 MHz, approximated as
+    time-invariant on a 9.6 MHz grid (second CIC, the narrow x2/5 set at 1.92 MHz / k,
+    the half-band at 384 kHz / k). sum|g| is 4.3 x the DC gain, so the matched
+    pattern saturates the FIR's 28-bit result and the half-band's 24-bit output."""
+    import scipy.signal as ss
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hb_iir"))
+    from design_hb import B0, B1, BQ
+    k = R // 5
+    n = 1200
+    def branch(bb):
+        x = np.zeros(n // 2); x[0] = 1
+        for b in bb:
+            x = ss.lfilter([b / 2**BQ, 1], [1, b / 2**BQ], x)
+        y = np.zeros(n); y[0::2] = x
+        return y
+    hb = 0.5 * (branch(B0) + np.concatenate(([0.0], branch(B1)[:-1])))
+    hc = model.load_coefsC()[0].astype(float)
+    c = np.ones(R)
+    for _ in range(model.N2 - 1):
+        c = np.convolve(c, np.ones(R))
+    cu = np.zeros(2 * len(c)); cu[::2] = c
+    hu = np.zeros(5 * k * len(hc)); hu[::5 * k] = hc
+    bu = np.zeros(25 * k * len(hb)); bu[::25 * k] = hb
+    g = np.convolve(np.convolve(cu, hu), bu)[0::2]
     return np.where(g[::-1] >= 0, (1 << 17) - 1, -(1 << 17))
 
 
@@ -214,6 +246,8 @@ async def test_saturation(dut):
 # bit-exact comparison is the real check of the arithmetic; design.py covers
 # the response of the whole chain.
 PASS_KHZ = [9.375, 30.0, 49.875, 69.9375, 75.0, 79.875]
+if model.HB:                                   # idea C: flat to 94 kHz, so test 90 kHz too
+    PASS_KHZ = [9.375, 30.0, 49.875, 69.9375, 79.875, 90.0]
 ALIAS_KHZ = [112.125, 151.875, 222.0, 324.0, 900.0, 1039.875]
 
 
@@ -227,7 +261,9 @@ async def test_tones(dut):
     sc = 5 / R
     fout, fin = 192e3 * sc, 960e3 * sc
     freqs = [(f * sc, f in PASS_KHZ) for f in (PASS_KHZ + ALIAS_KHZ)][:NS // 2]
-    nfr = 5 * R * (1024 + 80)
+    # The half-band rings after a tone starts (an impulse is still -47 dB after
+    # 0.4 ms, below -114 dB by 1.6 ms), so HB builds settle for 400 outputs.
+    nfr = 5 * R * (1024 + (400 if model.HB else 80))
     t = np.arange(nfr) / FS1
     X = np.zeros((NS, nfr), dtype=np.int64)
     amp = []
@@ -252,7 +288,11 @@ async def test_tones(dut):
         worst = 20 * np.log10(spur.max() + 1e-20)
         if passband:
             f = fk * 1e3
-            pred = design.cic(f, R, model.N2, FS1) * abs(np.exp(-2j * np.pi * f / fin * n) @ hq) / 2**sh / design.FIR_GAIN
+            if model.HB:
+                import designC
+                pred = designC.chain_gain_bench(f, R // 5)
+            else:
+                pred = design.cic(f, R, model.N2, FS1) * abs(np.exp(-2j * np.pi * f / fin * n) @ hq) / 2**sh / design.FIR_GAIN
             pred_db = 20 * np.log10(pred)
             dut._log.info(f"pass  {fk:9.4f} kHz: {lvl:+8.3f} dB (design {pred_db:+.3f}), largest other bin {worst:7.1f} dB")
             if abs(lvl - pred_db) >= 0.02:

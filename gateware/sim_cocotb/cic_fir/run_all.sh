@@ -4,6 +4,8 @@
 set -u
 n=${CIC_N:-4}
 export CIC_N=$n
+export HB=${HB:-0}
+[ "$HB" = 1 ] && n=${n}hb
 fail=0
 for rate in 2 1 0 3; do
   for t in test_full_scale_random test_quiet_random test_saturation test_tones; do
