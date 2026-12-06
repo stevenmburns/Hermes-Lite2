@@ -153,7 +153,11 @@ def design_response_db(offset, chain='cicfir', rate=192000):
     cicfir6 (75.40-75.49, receive-only): the second CIC is N=6, its FIR from coefs_n6.txt, and at
     384 ksps the x2/5 FIR (coefs384_n6.txt, a prototype at 1.92 MHz) at the carrier's place in
     the 960 kHz stream.
-    cicrx (75.12, stock 74.2 hl2b5up_cicrx): CIC N=4 R=16, then CIC N=4 R=25, no FIR."""
+    cicrx (75.12, stock 74.2 hl2b5up_cicrx): CIC N=4 R=16, then CIC N=4 R=25, no FIR.
+    cicfirhb (75.5x, hl2b5up_cicfir12_hb, idea C): as cicfir6 at 384 ksps; below it the
+    x2/5 FIR with the narrow set (coefsC_n6.txt, a prototype at 10 x rate) at the
+    carrier's place in the 5 x rate stream, then the IIR half-band (hb_iir/design_hb.py)
+    at 2 x rate. One path each (the main one), like the 384k case."""
     import os
 
     def stage(f, rate_in, r, n):
@@ -162,10 +166,11 @@ def design_response_db(offset, chain='cicfir', rate=192000):
     if chain == 'cicrx':
         g = stage(offset, 76.8e6, 16, 4) * stage(offset, 4.8e6, 25, 4)
         return 20 * np.log10(max(g, 1e-30))
-    n2 = 6 if chain == 'cicfir6' else 4
-    name = ('coefs384' if rate == 384000 else 'coefs') + ('_n6' if n2 == 6 else '') + '.txt'
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'gateware',
-                        'sim_cocotb', 'cic_fir', name)
+    n2 = 6 if chain in ('cicfir6', 'cicfirhb') else 4
+    hb = chain == 'cicfirhb' and rate != 384000
+    name = ('coefsC' if hb else 'coefs384' if rate == 384000 else 'coefs') + ('_n6' if n2 == 6 else '') + '.txt'
+    sim = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'gateware', 'sim_cocotb')
+    path = os.path.join(sim, 'cic_fir', name)
     try:
         with open(path) as fp:
             fp.readline()
@@ -173,7 +178,15 @@ def design_response_db(offset, chain='cicfir', rate=192000):
     except OSError:
         return None
     k = np.arange(len(h))
-    if rate == 384000:
+    if hb:
+        import sys
+        sys.path.insert(0, os.path.join(sim, 'hb_iir'))
+        import design_hb
+        v = fold(offset, 5 * rate)               # the carrier in the second CIC's output
+        fir = abs(np.exp(-2j * np.pi * v / (10 * rate) * k) @ h) / h.sum()
+        fir *= abs(design_hb.response(fold(v, 2 * rate), fs=2 * rate))
+        r2 = int(round(4.8e6 / (5 * rate)))
+    elif rate == 384000:
         v = fold(offset, 960e3)                  # the carrier in the second CIC's 960 kHz output
         fir = abs(np.exp(-2j * np.pi * v / 1.92e6 * k) @ h) / h.sum()
         r2 = 5
@@ -323,6 +336,7 @@ def main():
             # 75.12 and stock 74.2 cicrx (10 receivers) are CIC-only; later builds have the FIR.
             gw = str(r.gateware)
             chain = ('cicrx' if gw in ('75.12', '75.11', '75.10') or (gw == '74.2' and r.receivers == 10)
+                     else 'cicfirhb' if gw.startswith('75.5')
                      else 'cicfir6' if gw.startswith('75.4') else 'cicfir')
             run_sweep(hl, args.freq, args, chain)
             return

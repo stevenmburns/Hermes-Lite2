@@ -11,7 +11,6 @@ between the branches. Each b is kept to Q0.17 (18-bit signed, all are 0..1).
 Run it to print the coefficients and the response of the quantized filter.
 """
 import numpy as np
-import scipy.signal as ss
 
 ORDER = 21
 FP = 90e3
@@ -22,6 +21,7 @@ BQ = 17
 def design(order=ORDER, fp=FP, fs=FS):
     """Half-band elliptic: bisect the stopband attenuation until the stopband
     edge lands at fs/2 - fp. Returns the branch coefficients (floats) and rs."""
+    import scipy.signal as ss
     ws = fs / 2 - fp
     lo, hi = 40.0, 200.0
     for _ in range(60):
@@ -45,7 +45,11 @@ def quantized():
     return q(a0), q(a1)
 
 
-B0, B1 = quantized()
+# The RTL's coefficients (hb_iir_shared.v beta()). Kept as constants so the
+# response needs only numpy (poke_rx); `python design_hb.py` checks them against
+# a fresh design.
+B0 = [0, 15158, 48989, 82489, 107637, 126581]
+B1 = [4020, 31072, 66599, 96128, 117535]
 
 
 def response(f, b0=B0, b1=B1, fs=FS):
@@ -56,6 +60,7 @@ def response(f, b0=B0, b1=B1, fs=FS):
 
 if __name__ == "__main__":
     a0, a1, rs = design()
+    assert quantized() == (B0, B1), "B0/B1 differ from a fresh design"
     print(f"order {ORDER}, rs {rs:.1f} dB")
     print("branch 0:", B0)
     print("branch 1:", B1)
