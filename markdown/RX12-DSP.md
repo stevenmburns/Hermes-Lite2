@@ -148,6 +148,42 @@ each stage at 192 ksps:
   truncation toward zero leaves none. Its added noise is 27 dB below the
   rounding noise already in the 18-bit CIC output.
 
+### Phase and delay
+
+The CICs and the FIR are linear phase: every frequency is delayed by the
+same amount. The half-band is not. Its group delay (the delay a narrow signal
+at that frequency sees) at 192 ksps:
+
+| Offset from the tuning | Half-band group delay |
+|---|---|
+| 0–20 kHz | 14 µs |
+| 50 kHz | 18 µs |
+| 70 kHz | 27 µs |
+| 80 kHz | 39 µs |
+| 90 kHz | 78 µs |
+| 94 kHz | 147 µs |
+| 96 kHz (band edge) | 280 µs |
+
+At 96k the times double and at 48k they quadruple, because the band is
+narrower.
+
+What that means in practice:
+
+- **A single signal doesn't notice.** Across a 3 kHz SSB channel the delay
+  changes by about 3 µs at 70 kHz and about 20 µs near 90 kHz. CW, SSB and
+  FT8 work on millisecond time scales.
+- **Receivers stay matched.** All 12 receivers use identical filters, so two
+  receivers tuned the same way have the same phase. Diversity reception and
+  other phase-coherent uses between receivers aren't affected.
+- **Added latency is tiny:** about 14 µs at 192k.
+- **Where it would matter:** using the whole band as one wideband signal
+  whose timing must be preserved across frequency (pulse or chirp
+  measurements, time-of-arrival work). The outer few kHz of each edge are
+  also where the ringing described above happens.
+- **PureSignal** isn't in this receive-only build. If the half-band ever goes
+  into a transceiver build, check PureSignal, since its feedback receiver
+  would see this delay.
+
 ### 384 ksps
 
 At 384k the FIR uses a second coefficient set (stored in the same ROM),
