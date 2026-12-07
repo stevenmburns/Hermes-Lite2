@@ -230,6 +230,67 @@ low-frequency delay, the phase is −25° at 50 kHz, −84° at 70 kHz, −151°
 80 kHz, −297° at 90 kHz and −428° at 94 kHz. The slope of that curve is the
 extra group delay in the table above.
 
+#### Building the chain one stage at a time
+
+The same stages again, added one at a time. Each plot shows the chain so far
+(blue), the next stage (orange) and the two in cascade (black, the sum in
+dB). The axes are the same as above. Each new stage runs at a lower sample
+rate than the one before, so its response repeats sooner (the dotted
+lines). The plots show those copies landing where the chain so far is
+already deep in its stopband.
+
+![Steps 1-2](img/rx12/cascade_12.png)
+
+| Offset | First CIC | Second CIC | Cascade |
+|---|---|---|---|
+| 96 kHz | −0.0 | −0.8 | −0.8 dB |
+| 480 kHz | −0.6 | −22.7 | −23.2 dB |
+| 960 kHz, 1.92 MHz | −2.3, −9.6 | null | null |
+| 4.8 MHz ± 96 kHz | about −136 | −0.8 | about −136 dB |
+
+Below 1 MHz the second CIC does the work; the first is still nearly flat.
+The second CIC repeats every 4.8 MHz, its input rate, and climbs back to
+0 dB there. Each of those copies lands on one of the first CIC's nulls.
+
+![Steps 1-3](img/rx12/cascade_123.png)
+
+| Offset | CICs | FIR | Cascade |
+|---|---|---|---|
+| 50 kHz | −0.2 | +0.2 | 0.0 dB |
+| 96 kHz | −0.8 | +0.8 | 0.0 dB |
+| 200 kHz | −3.7 | −11.3 | −15.0 dB |
+| 288 kHz | −7.9 | −104.5 | −112.3 dB |
+| 480 kHz | −23.2 | −112.1 | −135.3 dB |
+
+The FIR cancels the CIC droop, so the three are flat to 96 kHz. It does the
+anti-alias work for 384 ksps: across 288–480 kHz, which folds into the band
+at 384 ksps, the cascade's worst point is −105.0 dB. Between 96 and 288 kHz
+it only reaches about −15 dB by 200 kHz, which is fine because nothing there
+folds in at 384 ksps. The FIR repeats every 1.92 MHz, its rate after the x2
+interpolation, and each copy sits on a CIC null at a multiple of 960 kHz.
+Above 480 kHz the cascade never comes back above −117.8 dB.
+
+![Steps 1-4](img/rx12/cascade_1234.png)
+
+| Offset | CICs + FIR | Half-band | Whole chain |
+|---|---|---|---|
+| 94 kHz | 0.0 | −0.0 | −0.0 dB |
+| 96 kHz | 0.0 | −3.1 | −3.1 dB |
+| 102 kHz | −0.0 | −98.3 | −98.3 dB |
+| 200 kHz | −15.0 | −131.9 | −146.9 dB |
+| 288 kHz | −112.3 | −2.8 | −115.1 dB |
+| 384 kHz | −117.4 | 0.0 | −117.4 dB |
+
+The half-band alone makes the edge. Across 96–288 kHz, which folds into the
+band at 192 ksps, the first three stages barely help, and the whole chain's
+worst point is −96.1 dB just above 102 kHz. The half-band repeats every
+384 kHz, its input rate, and each copy sits in the FIR's stopband, so above
+288 kHz the whole chain stays below −105.0 dB. This is the only step where
+the phase bends: the first three stages are linear phase, so the whole
+chain's phase is the half-band's.
+
+#### All four together
+
 ![Cascade](img/rx12/bode_5_cascade.png)
 
 The black curve is the four stages added in dB. At 96 kHz that is

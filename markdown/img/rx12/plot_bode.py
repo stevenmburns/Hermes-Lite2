@@ -156,3 +156,81 @@ for (title, f, h, tau, zones), name in zip(ALL, names):
     m = 20 * np.log10(np.abs(h))
     i96 = np.argmin(np.abs(f - 96e3)) if f[-1] >= 96e3 else -1
     print(f"{name:18s} delay {tau*1e6:6.2f} us  at {f[i96]/1e3:.1f} kHz {m[i96]:7.2f} dB")
+
+
+def plot_pair(title, f, prev, new, guides, zone, path):
+    """Two curves and their cascade: prev = (h, delay, label), new likewise."""
+    (ha, ta, la), (hb, tb, lb) = prev, new
+    fig, (am, ap) = plt.subplots(2, 1, figsize=(9, 5.6), sharex=True, facecolor=SURF,
+                                 gridspec_kw={"height_ratios": [3, 2]})
+    for ax in (am, ap):
+        ax.set_facecolor(SURF)
+        ax.set_xscale("log")
+        ax.grid(color=GRID, lw=0.8, which="both")
+        ax.set_axisbelow(True)
+        for sp in ("top", "right"):
+            ax.spines[sp].set_visible(False)
+        ax.tick_params(colors=INK2, labelsize=9)
+        for z in (zone or []):
+            ax.axvspan(*z, color=ZONE, lw=0)
+        for g, c in guides:
+            ax.axvline(g, color=c, lw=0.6, ls=":")
+    db = lambda h: 20 * np.log10(np.maximum(np.abs(h), 1e-12))
+    bends = np.abs(np.degrees(np.unwrap(np.angle(hb)) + 2 * np.pi * f * tb))[f < 90e3].max() > 5
+    for h, t, c, lab, lw in [(ha, ta, BLUE, la, 1.2), (hb, tb, NEWC, lb, 1.2),
+                             (ha * hb, ta + tb, INK, "cascade (sum in dB)", 2.0)]:
+        am.plot(f, db(h), color=c, lw=lw, label=lab)
+        unwrap = bends and c != BLUE
+        if unwrap:
+            ph = np.degrees(np.unwrap(np.angle(h)) + 2 * np.pi * f * t)
+            ph = np.where(f < 192e3, ph, np.nan)
+        else:
+            ph = np.angle(h * np.exp(2j * np.pi * f * t), deg=True)
+        ap.plot(f, np.where(db(h) > -60, ph, np.nan), color=c, lw=lw)
+    am.set_ylim(*YLIM)
+    am.set_xlim(F0, F1)
+    am.legend(loc="lower left", fontsize=8.5, frameon=False, labelcolor=INK2)
+    am.set_ylabel("magnitude, dB", color=INK2)
+    am.set_title(title, color=INK, fontsize=11, loc="left", fontweight="bold")
+    if bends:
+        ap.set_ylim(-860, 120)
+        hc = ha * hb
+        for fk in (50e3, 70e3, 80e3, 90e3, 94e3):
+            i = np.argmin(np.abs(f - fk))
+            p = np.degrees(np.unwrap(np.angle(hc))[i] + 2 * np.pi * f[i] * (ta + tb))
+            ap.plot(f[i], p, "o", color=INK, ms=4)
+            ap.annotate(f"{p:.0f}", (f[i], p), textcoords="offset points", xytext=(-6, -2),
+                        ha="right", va="top", color=INK2, fontsize=8.5)
+    else:
+        ap.set_ylim(-200, 200)
+        ap.set_yticks([-180, -90, 0, 90, 180])
+    ap.set_ylabel("phase, degrees\n(constant delay removed)", color=INK2, fontsize=9)
+    ap.text(0.01, 0.06, f"delays removed: {ta*1e6:.2f} + {tb*1e6:.2f} = {(ta+tb)*1e6:.2f} us",
+            transform=ap.transAxes, color=INK2, fontsize=9)
+    ap.set_xlabel("frequency, Hz from the tuning (log scale; shaded: folds into the band at the "
+                  "next decimation; dotted: where the new stage repeats)", color=INK2, fontsize=8.5)
+    fig.tight_layout()
+    fig.savefig(path, dpi=120, facecolor=SURF)
+    plt.close(fig)
+
+
+NEWC = "#d0731f"
+f = ALL[0][1]
+(_, _, h1, t1, _), (_, _, h2, t2, _), (_, _, h3, t3, _), (_, _, h4, t4, _) = parts
+ntaps = int(round(t3 * 2 * 1.92e6)) + 1
+plot_pair("Steps 1-2: the first CIC, the second CIC, and the two in cascade", f,
+          (h1, t1, "1. first CIC (N=4, R=16), 76.8 MHz in"),
+          (h2, t2, "2. second CIC (N=6, R=5), 4.8 MHz in"),
+          [(k * 4.8e6, NEWC) for k in range(1, 9)],
+          [(k * 960e3 - BAND, k * 960e3 + BAND) for k in (1, 2)], os.path.join(HERE, "cascade_12.png"))
+plot_pair("Steps 1-3: the two CICs, the FIR, and all three in cascade", f,
+          (h1 * h2, t1 + t2, "cascade(1,2): the two CICs, 960 kHz out"),
+          (h3, t3, f"3. x2/5 FIR ({ntaps} taps), 960 kHz in, 384 kHz out"),
+          [(k * 1.92e6, NEWC) for k in range(1, 21)], [(288e3, 480e3)],
+          os.path.join(HERE, "cascade_123.png"))
+plot_pair("Steps 1-4: CICs + FIR, the half-band, and the whole chain", f,
+          (h1 * h2 * h3, t1 + t2 + t3, "cascade(1,2,3)"),
+          (h4, t4, "4. IIR half-band (order 21)"),
+          [(k * 384e3, NEWC) for k in range(1, 6)] + [(BAND, INK2)], [(96e3, 288e3)],
+          os.path.join(HERE, "cascade_1234.png"))
+print("cascade_12.png cascade_123.png cascade_1234.png")
