@@ -144,6 +144,8 @@ each stage at 192 ksps:
     of the edge are delayed slightly differently from the rest.
   - A tone right at the edge rings for about 1.5 ms after it starts.
   - Neither is audible on SSB or CW, and neither matters inside the band.
+  - It doesn't affect FT8 or FT4 decoding either, even at the edge (see
+    below).
 - **Fixed point.** 4 fraction bits below the 24-bit output, 31-bit state
   (the worst-case gain inside a branch is 6.7), β in 17-bit fractions. Each
   product is truncated toward zero. Rounding instead would leave small
@@ -186,6 +188,63 @@ What that means in practice:
 - **PureSignal** isn't in this receive-only build. If the half-band ever goes
   into a transceiver build, check PureSignal, since its feedback receiver
   would see this delay.
+
+### FT8 and FT4 near the band edge
+
+The half-band's phase bend is large across tens of kHz, but an FT8 signal is
+only 50 Hz wide and FT4 83 Hz. What a decoder could notice is how much the
+filter changes across that width: the difference in delay between the lowest
+and highest tones, compared with the symbol length (160 ms for FT8, 48 ms for
+FT4), and the change in level. The constant part of the delay only moves the
+reported DT by a fraction of a millisecond, and the decoders don't use each
+tone's phase.
+
+Worst case for each rate, with the top tone anywhere up to the band edge:
+
+| Output rate | Extra delay at the edge | FT8 delay spread (of 160 ms) | FT4 delay spread (of 48 ms) |
+|---|---|---|---|
+| 192 ksps | 0.27 ms | 0.005 ms | 0.008 ms |
+| 96 ksps | 0.53 ms | 0.019 ms | 0.032 ms |
+| 48 ksps | 1.07 ms | 0.077 ms | 0.128 ms |
+
+48 ksps is the worst because everything scales down in frequency and up in
+time. Even there the spread is 0.05% of an FT8 symbol and 0.27% of an FT4
+symbol. The level is what changes near the edge: the whole signal is
+attenuated by about 0.2 dB with the top tone at 99% of the edge, 0.7–0.9 dB at
+99.5%, and 2.3–2.9 dB at 100%.
+
+**Decode test.** FT8 and FT4 signals were synthesized from WSJT-X's own
+channel symbols (`ft8code`, `ft4code`), passed through the half-band's exact
+response, and decoded with WSJT-X's `jt9`. The noise level was set near each
+mode's decode threshold (−20.5 dB for FT8, −16.5 dB for FT4), where even a
+small loss shows up as missed decodes, and the same 40 noise records were
+used for every case. Three versions of each: no filter, the half-band's phase
+only, and the full half-band. Decodes out of 40 at 48 ksps, the worst rate
+(no filter: FT8 21, FT4 32):
+
+| Top tone at | Signal attenuated | FT8 phase only | FT8 full | FT4 phase only | FT4 full |
+|---|---|---|---|---|---|
+| 90% of the edge | 0.00 dB | 25 | 25 | 29 | 29 |
+| 98% | 0.01 dB | 25 | 24 | 34 | 34 |
+| 99% | 0.2 dB | 22 | 17 | 28 | 26 |
+| 99.5% | 0.7 dB | 22 | 10 | 28 | 17 |
+| 100% | 2.3–2.5 dB | 25 | 0 | 28 | 2 |
+
+- **The phase does nothing measurable.** With the phase alone, the counts
+  stay within the spread you get from any small change to a signal at
+  threshold. A larger control run (100 noise records) gave FT8 63 with no
+  filter, 54 with the phase at 50% of the edge (where it is essentially a
+  pure delay), 55 at 99.5% and 51 at 100%; FT4 gave 75, 67, 71 and 77. The
+  same held at 192 ksps.
+- **The losses come from the level.** With the full filter, decodes fall off
+  only as the signal itself is attenuated near the edge.
+- **This test is pessimistic.** The noise was added after the filter. In the
+  radio, the noise next to the signal goes through the same filter and drops
+  with it, so the signal-to-noise ratio falls less than here.
+
+In practice: anything with its top tone below about 98% of the band edge
+(94 kHz at 192k, 47 kHz at 96k, 23.5 kHz at 48k) is unaffected. The test
+script is `gateware/sim_cocotb/hb_iir/ft8_edge.py`.
 
 ### Bode plots, stage by stage
 
