@@ -246,6 +246,24 @@ In practice: anything with its top tone below about 98% of the band edge
 (94 kHz at 192k, 47 kHz at 96k, 23.5 kHz at 48k) is unaffected. The test
 script is `gateware/sim_cocotb/hb_iir/ft8_edge.py`.
 
+**SSB.** A voice signal is wider (300–2700 Hz audio), so it spans more of the
+delay curve, but the spread stays small. Delay spread across a 2.4 kHz voice
+band, by how far the top of the voice sits inside the band edge:
+
+| Top of the voice inside the edge | 192 ksps | 96 ksps | 48 ksps |
+|---|---|---|---|
+| 2 kHz | 0.052 ms | 0.080 ms | 0.112 ms |
+| 1 kHz | 0.095 ms | 0.151 ms | 0.226 ms |
+| 0.5 kHz | 0.131 ms | 0.251 ms | 0.391 ms |
+| At the edge | 0.146 ms | 0.380 ms | 0.893 ms |
+
+The ear tolerates differences in delay across the voice band of around a
+millisecond or more, and the worst case here is 0.89 ms, only with the voice
+right at the edge at 48 ksps. As with FT8, the level is the bigger effect
+there: the top of the voice drops 3 dB at the edge. A signal more than about
+1 kHz inside the band edge is unaffected at every rate. This is a
+calculation, not a listening test.
+
 ### Bode plots, stage by stage
 
 The same four stages as Bode plots at 192 ksps: magnitude on top, phase
