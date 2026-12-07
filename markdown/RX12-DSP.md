@@ -152,6 +152,26 @@ each stage at 192 ksps:
   limit cycles (the output buzzing by 1–3 LSB after the signal stops);
   truncation toward zero leaves none. Its added noise is 27 dB below the
   rounding noise already in the 18-bit CIC output.
+- **Overload.** When the ADC clips, the distortion is made before any filter,
+  so the half-band can't make it better or worse. What an IIR adds is a risk
+  an FIR doesn't have: if a register inside it overflowed and wrapped, the
+  wrong value would keep circulating through the feedback and could lock into
+  a full-scale oscillation. That can't happen here:
+  - The FIR in front saturates its output, so the half-band never sees more
+    than full scale, even from a clipping ADC.
+  - The 31-bit state has 3 bits of headroom for the worst-case internal gain
+    of 6.7.
+  - `test_worst_case` drives the RTL with the full-scale pattern that reaches
+    that gain, and `test_full_scale_random` with random full-scale input.
+    Both are bit-exact against the model and assert that nothing overflowed.
+
+  The other difference is recovery. The FIR forgets an event after its 157
+  taps (82 µs); the half-band rings on near the band edge. After a full-scale
+  burst (bit-exact model), its output is below −60 dB of full scale after
+  1.1 ms, below −100 dB after 1.8 ms, and exactly zero after 2.5 ms at 192
+  ksps (4× longer at 48 ksps). That is short next to the clipping event
+  itself. The CICs are recursive too and rely on wraparound arithmetic, which
+  is safe for the same reason: their widths are sized for the full growth.
 
 ### Phase and delay
 
