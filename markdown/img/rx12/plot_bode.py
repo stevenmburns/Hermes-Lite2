@@ -43,26 +43,34 @@ def gd(f, h):
     return -np.gradient(ph, 2 * np.pi * f)
 
 
+F0, F1 = 1e3, 38.4e6          # one frequency axis for every plot
+YLIM = (-200, 5)               # and one dB axis, so the curves add by eye
+
+
 def stages():
-    out = []
-    f = np.geomspace(1e3, 38.4e6, 6000)
-    out.append(("1. First CIC, per receiver (N=4, R=16): 76.8 MHz in, 4.8 MHz out",
-                f, cic(f, 76.8e6, 16, 4), 4 * 15 / 2 / 76.8e6, [k * 4.8e6 for k in range(1, 9)]))
-    f = np.geomspace(1e3, 2.4e6, 5000)
-    out.append(("2. Second CIC, shared (N=6, R=5): 4.8 MHz in, 960 kHz out",
-                f, cic(f, 4.8e6, 5, 6), 6 * 4 / 2 / 4.8e6, [960e3, 1920e3]))
-    f = np.geomspace(1e3, 480e3, 4000)
-    h, n = fir(f, 1.92e6, COEFS)
-    out.append((f"3. x2/5 FIR, shared ({n} taps): 960 kHz in, 384 kHz out",
-                f, h, (n - 1) / 2 / 1.92e6, "fir"))
-    f = np.geomspace(1e3, 192e3, 4000)
-    h = design_hb.response(f, fs=384e3)
-    out.append(("4. IIR half-band, shared (order 21): 384 kHz in, 192 kHz out",
-                f, h, gd(np.array([1e3, 1.001e3]), design_hb.response(np.array([1e3, 1.001e3]), fs=384e3))[0], "hb"))
-    f = np.geomspace(1e3, 96e3, 3000)
-    h = cic(f, 76.8e6, 16, 4) * cic(f, 4.8e6, 5, 6) * fir(f, 1.92e6, COEFS)[0] * design_hb.response(f, fs=384e3)
-    tau = sum(s[3] for s in out)
-    out.append(("Whole chain, 0 to 96 kHz (the band you see at 192 ksps)", f, h, tau, None))
+    """Each stage evaluated at the same input offsets f. A stage's response repeats at
+    its own sample rate, so evaluating it above its own Nyquist is correct, and the
+    cascade at any f is the product of the four (the sum in dB)."""
+    f = np.geomspace(F0, F1, 20000)
+    h1, h2 = cic(f, 76.8e6, 16, 4), cic(f, 4.8e6, 5, 6)
+    h3, n = fir(f, 1.92e6, COEFS)
+    h4 = design_hb.response(f, fs=384e3)
+    t4 = gd(np.array([1e3, 1.001e3]), design_hb.response(np.array([1e3, 1.001e3]), fs=384e3))[0]
+    out = [
+        ("1. First CIC, per receiver (N=4, R=16): 76.8 MHz in, 4.8 MHz out",
+         f, h1, 4 * 15 / 2 / 76.8e6, [k * 4.8e6 for k in range(1, 9)]),
+        ("2. Second CIC, shared (N=6, R=5): 4.8 MHz in, 960 kHz out",
+         f, h2, 6 * 4 / 2 / 4.8e6, [960e3, 1920e3]),
+        (f"3. x2/5 FIR, shared ({n} taps): 960 kHz in, 384 kHz out",
+         f, h3, (n - 1) / 2 / 1.92e6, "fir"),
+        ("4. IIR half-band, shared (order 21): 384 kHz in, 192 kHz out", f, h4, t4, "hb"),
+    ]
+    out.append(("Cascade: the four stages added in dB", f, h1 * h2 * h3 * h4,
+                sum(s[3] for s in out), "sum"))
+    fz = np.geomspace(1e3, 96e3, 3000)
+    hz = cic(fz, 76.8e6, 16, 4) * cic(fz, 4.8e6, 5, 6) * fir(fz, 1.92e6, COEFS)[0] * design_hb.response(fz, fs=384e3)
+    out.append(("Cascade, passband zoom: 0 to 96 kHz (the band you see at 192 ksps)",
+                fz, hz, out[-1][3], None))
     return out
 
 
@@ -83,26 +91,38 @@ def plot(title, f, h, tau, zones, path):
             ax.axvspan(280e3, 480e3, color=ZONE, lw=0)
         elif zones == "hb":
             ax.axvspan(96e3, 192e3, color=ZONE, lw=0)
-        elif zones:
+        elif isinstance(zones, list):
             for z in zones:
                 ax.axvspan(z - BAND, z + BAND, color=ZONE, lw=0)
         if f[-1] > BAND * 1.01:
             ax.axvline(BAND, color=INK2, lw=1, ls=":")
     mag = 20 * np.log10(np.maximum(np.abs(h), 1e-12))
-    am.plot(f, mag, color=BLUE, lw=1.8)
+    if zones == "sum":
+        for (_, _, hs, _, _), c in zip(parts, PARTS_C):
+            am.plot(f, 20 * np.log10(np.maximum(np.abs(hs), 1e-12)), color=c, lw=0.9, alpha=0.55)
+        am.plot(f, mag, color=INK, lw=2.0)
+        for (t, _, _, _, _), c in zip(parts, PARTS_C):
+            am.plot([], [], color=c, lw=1.1, label=t.split(",")[0].split(". ")[1])
+        am.plot([], [], color=INK, lw=2.0, label="sum (the whole chain)")
+        am.legend(loc="lower left", fontsize=8.5, frameon=False, labelcolor=INK2)
+    else:
+        am.plot(f, mag, color=BLUE, lw=1.8)
     if f[-1] <= BAND * 1.01:
         am.set_ylim(-6, 0.5)
         am.axhline(-3, color=INK2, lw=0.8, ls=":")
         am.text(1.1e3, -2.8, "-3 dB", color=INK2, fontsize=9, va="bottom")
     else:
-        am.set_ylim(max(-170, mag.min() - 5), 5)
+        am.set_ylim(*YLIM)
+        am.set_xlim(F0, F1)
     am.set_ylabel("magnitude, dB", color=INK2)
     am.set_title(title, color=INK, fontsize=11, loc="left", fontweight="bold")
-    if zones in ("hb", None):   # not linear phase: unwrap so the bend shows in full
+    if zones in ("hb", "sum", None):   # not linear phase: unwrap so the bend shows in full
         ph = np.degrees(np.unwrap(np.angle(h)) + 2 * np.pi * f * tau)
     else:                       # linear phase: sign flips at the nulls are whole turns, so wrap
         ph = np.angle(h * np.exp(2j * np.pi * f * tau), deg=True)
     ph = np.where(mag > -60, ph, np.nan)
+    if zones == "hb":           # it repeats at 384 kHz; the copies up there are the FIR's to remove
+        ph = np.where(f < 192e3, ph, np.nan)
     ap.plot(f, ph, color=BLUE, lw=1.8)
     ap.axhline(0, color=INK2, lw=0.8)
     span = np.nanmax(np.abs(ph))
@@ -126,8 +146,12 @@ def plot(title, f, h, tau, zones, path):
     plt.close(fig)
 
 
-names = ["bode_1_cic1.png", "bode_2_cic2.png", "bode_3_fir.png", "bode_4_hb.png", "bode_5_chain.png"]
-for (title, f, h, tau, zones), name in zip(stages(), names):
+PARTS_C = ["#2a78d6", "#d0731f", "#3b9b5a", "#9c4fb8"]
+names = ["bode_1_cic1.png", "bode_2_cic2.png", "bode_3_fir.png", "bode_4_hb.png",
+         "bode_5_cascade.png", "bode_6_passband.png"]
+ALL = stages()
+parts = ALL[:4]
+for (title, f, h, tau, zones), name in zip(ALL, names):
     plot(title, f, h, tau, zones, os.path.join(HERE, name))
     m = 20 * np.log10(np.abs(h))
     i96 = np.argmin(np.abs(f - 96e3)) if f[-1] >= 96e3 else -1

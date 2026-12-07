@@ -187,12 +187,19 @@ What that means in practice:
 ### Bode plots, stage by stage
 
 The same four stages as Bode plots at 192 ksps: magnitude on top, phase
-underneath, frequency on a log scale from 1 kHz. The phase is shown with each
-stage's constant delay taken out, so a linear-phase filter reads a flat 0°.
-That constant delay is just latency: every frequency arrives late by the same
-amount. Phase is left out where the magnitude is below −60 dB, where it
-doesn't matter. Shading marks the frequencies the next decimation folds into
-the band; the dotted line is the 96 kHz band edge.
+underneath. Every plot uses the same axes, 1 kHz to 38.4 MHz from the tuning
+on a log scale and 0 to −200 dB, because the stages are in cascade: at any
+frequency the chain's response is the product of the four, so the dB values
+simply add. Each stage is drawn at its own sample rate, and a sampled filter's
+response repeats at that rate, which is why the later stages come back up to
+0 dB at high frequencies. Those copies are what the earlier stages remove.
+
+The phase is shown with each stage's constant delay taken out, so a
+linear-phase filter reads a flat 0°. That constant delay is just latency:
+every frequency arrives late by the same amount. Phase is left out where the
+magnitude is below −60 dB, where it doesn't matter. Shading marks the
+frequencies the next decimation folds into the band; the dotted line is the
+96 kHz band edge.
 
 ![First CIC](img/rx12/bode_1_cic1.png)
 
@@ -202,32 +209,42 @@ the folding bands are. Phase: linear, 0.4 µs of delay.
 
 ![Second CIC](img/rx12/bode_2_cic2.png)
 
-The second CIC droops 0.8 dB by 96 kHz and puts its nulls on 960 kHz and
-1.92 MHz, the folding bands for its 960 kHz output. Phase: linear, 2.5 µs.
+The second CIC droops 0.8 dB by 96 kHz and puts its nulls on multiples of
+960 kHz, the folding bands for its 960 kHz output. It repeats every 4.8 MHz;
+the first CIC's nulls sit under those copies. Phase: linear, 2.5 µs.
 
 ![x2/5 FIR](img/rx12/bode_3_fir.png)
 
 The FIR rises 0.85 dB by 96 kHz to cancel the CIC droop, wanders between 96
 and 280 kHz where nothing matters, and is below −93 dB across 280–480 kHz.
-Phase: linear (its taps are symmetric), 40.6 µs. This is most of the
-chain's latency.
+It repeats every 1.92 MHz, and the second CIC's nulls sit under those copies.
+Phase: linear (its taps are symmetric), 40.6 µs. This is most of the chain's
+latency.
 
 ![IIR half-band](img/rx12/bode_4_hb.png)
 
 The half-band makes the sharp edge: flat, then −3 dB at 96 kHz and about
-−98 dB from 102 kHz. It is the only stage whose phase bends. Relative to
-its 13.5 µs low-frequency delay, the phase is −25° at 50 kHz, −84° at
-70 kHz, −151° at 80 kHz, −297° at 90 kHz and −428° at 94 kHz. The slope of
-that curve is the extra group delay in the table above.
+−98 dB from 102 kHz. It repeats every 384 kHz, and the FIR's stopband covers
+those copies. It is the only stage whose phase bends. Relative to its 13.5 µs
+low-frequency delay, the phase is −25° at 50 kHz, −84° at 70 kHz, −151° at
+80 kHz, −297° at 90 kHz and −428° at 94 kHz. The slope of that curve is the
+extra group delay in the table above.
 
-![Whole chain](img/rx12/bode_5_chain.png)
+![Cascade](img/rx12/bode_5_cascade.png)
 
-The whole chain is the product of the four. Over the band you see at 192
-ksps, the magnitude is flat to 94 kHz and −3 dB at 96 kHz. The phase is the
-half-band's bend on top of a 57 µs constant delay. At 96k and 48k the
-picture is the same with every frequency halved or quartered and every time
-doubled or quadrupled. The plots are made by
-`markdown/img/rx12/plot_bode.py`.
+The black curve is the four stages added in dB. At 96 kHz that is
+−0.02 − 0.83 + 0.85 − 3.1 ≈ −3.1 dB. Above the band it never comes back
+above about −95 dB: wherever one stage repeats, an earlier one is deep in its
+stopband. Read this way, the black curve is how far down a signal at that
+offset is before it folds into the band. The phase is the half-band's bend on
+top of a 57 µs constant delay, since the other stages add only constant delay.
+
+![Cascade passband](img/rx12/bode_6_passband.png)
+
+The same cascade zoomed to the band you see at 192 ksps: flat to 94 kHz and
+−3 dB at 96 kHz. At 96k and 48k the picture is the same with every frequency
+halved or quartered and every time doubled or quadrupled. The plots are made
+by `markdown/img/rx12/plot_bode.py`.
 
 ### 384 ksps
 
