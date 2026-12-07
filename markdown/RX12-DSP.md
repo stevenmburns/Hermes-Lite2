@@ -114,8 +114,11 @@ each stage at 192 ksps:
   onto the half-band's passband and transition when the rate drops to 384
   kHz (panel 2, shaded).
 - **Between 96 and 280 kHz it doesn't care.** The response wanders there
-  (panel 2), because the half-band removes those frequencies next. Leaving
-  that transition wide is what keeps the FIR to 157 taps.
+  (panel 2), because the half-band removes those frequencies next. The tap
+  count isn't what this buys: the 384k set below is also 157 taps with a much
+  narrower transition. Both sets are 157 taps so they share the RTL's run
+  schedule and scaling. This set simply has no requirement between 96 and
+  280 kHz, so on its own it is only clean to ±96 kHz.
 - It keeps 4 extra fraction bits for the half-band.
 
 ### 4. IIR half-band (shared)
@@ -312,6 +315,25 @@ by `markdown/img/rx12/plot_bode.py`.
 At 384k the FIR uses a second coefficient set (stored in the same ROM),
 designed for a 384 kHz output, and the half-band passes its input straight
 through. This path is bit-identical to 75.43.
+
+So the two paths use the same CICs and FIR hardware but different FIR cutoffs.
+The 192k set can't be used alone at 384k: the outer part of the band would show
+its uncontrolled 96–280 kHz region, and signals at 192–288 kHz would fold onto
+96–192 kHz only 12–20 dB down. The 384k set is a complete filter by itself.
+With the two CICs in cascade:
+
+| | 192k set (feeds the half-band) | 384k set (half-band bypassed) |
+|---|---|---|
+| Coefficients | `coefsC_n6.txt` | `coefs384_n6.txt` |
+| Flat to (±0.1 dB) | 113.6 kHz | 164.6 kHz |
+| −3 dB | 135.2 kHz | 181.2 kHz |
+| 150–180 kHz | wanders, −4 to −7 dB | 0.0 to −2.6 dB |
+| 192 kHz | −12.5 dB | −9.3 dB |
+| 230 kHz | −19.8 dB | −100.9 dB |
+| Worst case, 288–480 kHz | −105.0 dB | −103.6 dB |
+
+At 384k a signal at 230 kHz folds to 154 kHz, so the 384k set is clean to about
+±155 kHz, with a softer edge than the half-band's.
 
 Idea C can't extend to 384k:
 - To add a half-band there, the FIR would have to run at 768 kHz, twice as
