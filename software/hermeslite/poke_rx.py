@@ -18,12 +18,20 @@ Two passes:
              (an address mix-up shows the carrier at another receiver's offset).
 
   python3 poke_rx.py --sweep    # response and alias rejection instead of the two passes above
+  python3 poke_rx.py --meter    # ADC clip count and peak while stepping the LNA (ADC_METER builds)
 
 --sweep keeps receiver 1 at +10 kHz as the reference and tunes the others so the carrier sits at
 SWEEP_OFFSETS from their centre, two passes of up to 11. Each receiver's level is read at the
 frequency where the carrier must land (folded into +-rate/2 past the band edge), whether or not it
 is the strongest bin, and printed against the gateware design response when the cic_fir bench's
 coefficients are in this checkout. A strong carrier (about -15 dBFS) is needed to see 100 dB.
+
+--meter steps the LNA from --lna to --lna-max by --lna-step and, at each step, reads the ADC meter
+that ADC_METER builds (75.15, 75.2x, 75.4x, 75.5x) send in response slot 3: for each 6.8 ms window,
+the number of raw ADC samples at full scale and the peak |ADC| (0..2048). It prints the peak in
+dBFS, clipped samples per window, and how often the stock overload bit was set. Below clipping the
+peak should rise 1 dB per dB of LNA; once it reaches 2047-2048 the clip count should climb.
+Receive only; it never keys.
 """
 import argparse, select, socket, struct, sys, time
 import numpy as np
@@ -62,6 +70,8 @@ class HL2Stream:
         self.rx_seq_last = None
         self.dropped = 0
         self.overload = 0
+        self.status_frames = 0        # address-0 responses, which carry the stock overload bit
+        self.meter = []               # response slot 3 words, in arrival order
 
     def set_freqs(self, freqs):
         for k, f in enumerate(freqs):
@@ -97,8 +107,14 @@ class HL2Stream:
         for f in (pkt[8:520], pkt[520:1032]):
             if f[:3] != b'\x7f\x7f\x7f':
                 continue
-            if (f[3] >> 1) == 0 and f[4] & 0x01:
-                self.overload += 1
+            if not f[3] & 0x80:                      # bit 7 set: a command response, not a status slot
+                slot = (f[3] >> 3) & 0x1F
+                if slot == 0:
+                    self.status_frames += 1
+                    if f[4] & 0x01:
+                        self.overload += 1
+                elif slot == 3:
+                    self.meter.append(int.from_bytes(f[4:8], 'big'))
             body = np.frombuffer(f[8:8 + nsamp * step], dtype=np.uint8).reshape(nsamp, step)[:, :6 * self.nrx]
             b = body.reshape(nsamp, self.nrx, 2, 3).astype(np.int32)
             v = (b[..., 0] << 16) | (b[..., 1] << 8) | b[..., 2]
@@ -301,6 +317,42 @@ def run_pass(name, hl, rf, offsets, args):
     return rows
 
 
+def meter_windows(words):
+    """One (clips, peak) per 6.8 ms window: the slot repeats each word until the window number changes."""
+    out, last = [], None
+    for w in words:
+        win = (w >> 12) & 0xF
+        if win != last:
+            out.append((w >> 16, w & 0xFFF, win))
+            last = win
+    return out
+
+
+def run_meter(hl, args):
+    print(f'\nADC meter, LNA {args.lna} to {args.lna_max} dB, {args.seconds:g} s a step '
+          '(6.8 ms windows; peak full scale is 2048)')
+    print(f'{"LNA":>4} {"windows":>8} {"peak":>5} {"dBFS":>7} {"clips/win avg":>14} {"max":>6} '
+          f'{"clipped wins":>13} {"overload bit":>13}')
+    seen_any = False
+    for lna in range(args.lna, args.lna_max + 1, args.lna_step):
+        hl.regs[0x0A] = bytes([0, 0, 0, 0x40 | (lna + 12)])
+        hl.meter, hl.overload, hl.status_frames = [], 0, 0
+        hl.capture(args.seconds, args.settle)
+        wins = meter_windows(hl.meter)
+        ovl = f'{hl.overload}/{hl.status_frames}'
+        if not wins:
+            print(f'{lna:>4}   no response slot 3 seen{"":>40} {ovl:>13}')
+            continue
+        seen_any = True
+        clips = np.array([c for c, _, _ in wins]); peaks = np.array([p for _, p, _ in wins])
+        pk = int(peaks.max())
+        dbfs = 20 * np.log10(pk / 2048) if pk else float('-inf')
+        print(f'{lna:>4} {len(wins):>8} {pk:>5} {dbfs:>7.2f} {clips.mean():>14.1f} {int(clips.max()):>6} '
+              f'{int((clips > 0).sum()):>6} of {len(wins):<5} {ovl:>13}')
+    if seen_any and len({w & 0xF000 for w in hl.meter}) == 1:
+        print('The window number never changed: this build probably does not send the ADC meter in slot 3.')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--freq', type=float, default=18.130e6, help='carrier frequency, Hz')
@@ -312,6 +364,9 @@ def main():
     ap.add_argument('--offsets', default='',
                     help='with --sweep: comma-separated offsets in kHz, as given (not scaled by rate)')
     ap.add_argument('--sweep', action='store_true', help='response and alias rejection sweep (see top)')
+    ap.add_argument('--meter', action='store_true', help='ADC clip count and peak while stepping the LNA (see top)')
+    ap.add_argument('--lna-max', type=int, default=48, help='with --meter: last LNA gain, dB')
+    ap.add_argument('--lna-step', type=int, default=2, help='with --meter: LNA step, dB')
     ap.add_argument('--ifaddr', default=None, help="this computer's address on the radio's network (default: try every interface)")
     args = ap.parse_args()
 
@@ -324,7 +379,7 @@ def main():
     print(f'radio {addr[0]}  gateware {r.gateware}  receivers {r.receivers}  board {r.board_id}')
     if r.type != 2:
         sys.exit('The radio is already streaming to another program. Close Quisk first.')
-    nrx = args.nrx or r.receivers
+    nrx = args.nrx or (1 if args.meter else r.receivers)     # the meter needs no samples
     if not 1 <= nrx <= min(12, r.receivers):
         sys.exit(f'--nrx must be 1..{min(12, r.receivers)}')
 
@@ -332,6 +387,11 @@ def main():
     hl.set_freqs([args.freq - 10000] * nrx)
     hl.start()
     try:
+        if args.meter:
+            if not -12 <= args.lna <= args.lna_max <= 48:
+                sys.exit('--meter needs -12 <= --lna <= --lna-max <= 48')
+            run_meter(hl, args)
+            return
         if args.sweep:
             # 75.12 and stock 74.2 cicrx (10 receivers) are CIC-only; later builds have the FIR.
             gw = str(r.gateware)
