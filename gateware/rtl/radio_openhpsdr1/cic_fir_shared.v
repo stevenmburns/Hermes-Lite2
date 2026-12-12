@@ -167,6 +167,14 @@ module cic_fir_shared #(
   localparam HBF = 0;
 `endif
   localparam OW = 24 + HBF;
+  // cic_s1 truncates its output (drops 2 bits), which shifts it by -3/8 LSB on
+  // average. The gain from there to the 24-bit output is 47.68 in every build and
+  // mode, so every receiver's output sits 17.88 LSB below zero: a spur at the
+  // center of each receiver (I and Q both, +23 dB over the noise in a 64k FFT of
+  // a 192k recording). The FIR's rounding constant adds it back. DCFIX9 is
+  // 17.88 * 2^9; in units of 2^9 it is exact in every mode (D384 <= 4).
+  localparam DCFIX9 = 9155;
+  localparam DCFIX  = DCFIX9 <<< (FIR_SHIFT - 9);
 
   // Pad the CIC output so every unit has S streams; extra streams read zero.
   wire [NSP*18-1:0] fir_in;
@@ -313,7 +321,7 @@ module cic_fir_shared #(
           assign wsel[j] = 18'd0;
         end
       end
-      cic_fir_unit #(.S(S), .SHIFT(FIR_SHIFT), .D384(D384), .HBF(HBF)) unit (
+      cic_fir_unit #(.S(S), .SHIFT(FIR_SHIFT), .D384(D384), .HBF(HBF), .DCFIX(DCFIX)) unit (
         .clock  (clock),
         .wr_en  (wr_run),
         .wr_addr({wr_j, wp}),
@@ -360,7 +368,8 @@ module cic_fir_unit #(
   parameter S = 3,
   parameter SHIFT = 13,
   parameter D384 = 2,                     // 384 mode: products scaled up by 2^D384
-  parameter HBF = 0                       // fraction bits kept under the 24-bit LSB (CIC_FIR_HB: 4)
+  parameter HBF = 0,                      // fraction bits kept under the 24-bit LSB (CIC_FIR_HB: 4)
+  parameter DCFIX = 0                     // added to the rounding constant (units of 2^-SHIFT output LSB)
 ) (
   input                    clock,
   input                    wr_en,
@@ -398,8 +407,8 @@ module cic_fir_unit #(
   // (half-band) runs it is rounded there; in 384k runs it is rounded at SHIFT,
   // so dropping the HBF fraction bits afterwards (hb_iir_shared's bypass) gives
   // exactly the HBF = 0 output.
-  localparam signed [43:0] RND  = 44'sd1 <<< (SHIFT - 1);
-  localparam signed [43:0] RNDN = 44'sd1 <<< (OSH - 1);
+  localparam signed [43:0] RND  = (44'sd1 <<< (SHIFT - 1)) + DCFIX;
+  localparam signed [43:0] RNDN = (44'sd1 <<< (OSH - 1)) + DCFIX;
   wire signed [43:0] prod_e   = {{8{prod[35]}}, prod};
   wire signed [43:0] acc_next = (f2 ? ((nb && HBF != 0) ? RNDN : RND) : acc) + (fm ? (prod_e <<< D384) : prod_e);
 
