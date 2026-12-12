@@ -1,0 +1,10 @@
+build/
+sim/sim_build*/
+sim/results.xml
+sim/rx_stream.bin
+sim/stim.mem
+sim/*.npy
+sim/*.stamp
+sim/sincos_coarse.txt
+sim/sin_fine.txt
+__pycache__/
