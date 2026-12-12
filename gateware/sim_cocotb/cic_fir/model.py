@@ -33,6 +33,17 @@ CIC = {
 RSEL_SHIFT = CIC['shift']
 
 
+# cic_s1's truncation leaves its output 3/8 LSB low on average, 17.88 LSB at the
+# 24-bit output; the FIR's rounding constant adds back DCFIX9 / 2^9 output LSB
+# (cic_fir_shared.v DCFIX).
+DCFIX9 = 9155
+
+
+def dcfix(shift):
+    """DCFIX in units of 2^-shift output LSB."""
+    return DCFIX9 << (shift - 9)
+
+
 def load_coefs():
     with open(os.path.join(HERE, f'coefs{SUFFIX}.txt')) as fp:
         shift = int(fp.readline().split()[2])
@@ -94,7 +105,7 @@ def fir(z, fir_phase, h=None, shift=None):
     z = np.asarray(z, dtype=np.int64)
     full = np.convolve(z, h)[:len(z)]           # full[p] = sum_k h[k] z[p-k]
     acc = full[fir_phase::5]
-    y = (acc + (1 << (shift - 1))) >> shift
+    y = (acc + (1 << (shift - 1)) + dcfix(shift)) >> shift
     return np.clip(y, -(1 << 23), (1 << 23) - 1)
 
 
@@ -180,7 +191,7 @@ def hb_stage(y, runs, hb0=0):
 
 
 def sat24(acc, shift):
-    y = (acc + (1 << (shift - 1))) >> shift
+    y = (acc + (1 << (shift - 1)) + dcfix(shift)) >> shift
     return np.clip(y, -(1 << 23), (1 << 23) - 1)
 
 
@@ -208,7 +219,7 @@ def fir_mixed(z, d0, fm_req, ns=None):
         acc = win @ h
         if HB:
             # kept at sh - HBF; narrow runs round there, 384k runs at sh
-            rnd = 1 << (sh - (HBF if nb else 0) - 1)
+            rnd = (1 << (sh - (HBF if nb else 0) - 1)) + dcfix(sh)
             y = np.clip((acc + rnd) >> (sh - HBF), -(1 << (23 + HBF)), (1 << (23 + HBF)) - 1)
         else:
             y = sat24(acc, sh)
