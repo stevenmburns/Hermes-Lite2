@@ -11,6 +11,11 @@ VERILOG_SOURCES += $(TOPDIR)/primitives/sim/multipliers.v
 
 TOPLEVEL = sincos
 
+# 0: fine-angle ROM, 1: fine-angle multiply (no ROM)
+CALCTYPE ?= 0
+export CALCTYPE
+EXTRA_ARGS += -GCALCTYPE=$(CALCTYPE)
+
 GPI_IMPL := vpi
 
 export TOPLEVEL_LANG

@@ -2,7 +2,14 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge
 
+import os
+import random
+
 import numpy as np
+
+from model import sincos as model_sincos
+
+CALCTYPE = int(os.environ.get('CALCTYPE', '0'))
 
 # Full circle is 2**20 angles, outputs are sign-magnitude with
 # magnitude scaled so that full scale is 2**18-1
@@ -13,6 +20,12 @@ RES = float(2**18) - 1
 # (matches the threshold the original myhdl test flagged on)
 ANGLES = 20000
 MAXDIFF_LIMIT = 0.01
+
+
+def signed(signmag):
+    v = int(signmag)
+    m = v & 0x3FFFF
+    return -m if v & (1 << 18) else m
 
 
 def unpack(signmag):
@@ -65,3 +78,25 @@ async def test_sincos(dut):
 
     assert maxdiff < MAXDIFF_LIMIT, \
         "max squared-value diff %f exceeds limit %f" % (maxdiff, MAXDIFF_LIMIT)
+
+
+@cocotb.test()
+async def test_sincos_bitexact(dut):
+    """The RTL matches model.py bit for bit at random angles round the circle."""
+
+    cocotb.start_soon(Clock(dut.clk, 10.0, unit='ns').start())
+    rng = random.Random(1)
+    angles = [rng.randrange(POINTS) for _ in range(4000)] + [0, POINTS - 1, 1 << 18, 3 << 18]
+    ms, mc = model_sincos(np.array(angles), CALCTYPE)
+    bad = 0
+    for k, a in enumerate(angles):
+        dut.angle.value = a
+        for _ in range(6):
+            await RisingEdge(dut.clk)
+        s, c = signed(dut.sin.value), signed(dut.cos.value)
+        if (s, c) != (int(ms[k]), int(mc[k])):
+            bad += 1
+            if bad <= 5:
+                dut._log.warning("angle %d: rtl (%d, %d) model (%d, %d)", a, s, c, ms[k], mc[k])
+    dut._log.info("CALCTYPE %d: %d angles, %d mismatches", CALCTYPE, len(angles), bad)
+    assert bad == 0

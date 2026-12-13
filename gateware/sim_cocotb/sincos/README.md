@@ -47,3 +47,11 @@ make          # Verilator + cocotb; ~1.2 s test time
 The Makefile's `CUSTOM_SIM_DEPS` copies `sincos_coarse.txt` and
 `sin_fine.txt` next to the Makefile before simulating. `--trace` is
 enabled, so `dump.vcd` is produced.
+
+## CALCTYPE and the bit-exact check
+
+`make CALCTYPE=1` builds the fine-angle multiply instead of the fine ROM
+(default `CALCTYPE=0`). `test_sincos_bitexact` compares the RTL with
+`model.py` at 4004 angles round the circle; the two types differ at about
+three quarters of them, so the check tells them apart. Exact-period FFTs of
+the model give a worst spur of -111.8 dBc (ROM) and -110.5 dBc (multiply).

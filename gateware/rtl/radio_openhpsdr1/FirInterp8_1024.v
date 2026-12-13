@@ -163,11 +163,20 @@ module FirInterp8_1024(
 		y_imag = 0;
 	end
 
+`ifdef TX_FIR_HALF_ROM
+	// Symmetric coefficients: the ROM holds the first half (one M9K, not two).
+`ifdef USE_ALTSYNCRAM
+	firromI_1024 #(.init_file("coefI8_1024_half.mif")) rom (caddr, clock, coef);
+`else
+	firromI_1024 #(.init_file("coefI8_1024_half.txt")) rom (caddr, clock, coef);
+`endif
+`else
 `ifdef USE_ALTSYNCRAM	
 	firromI_1024 #(.init_file("coefI8_1024.mif")) rom (caddr, clock, coef);	// coefficient ROM 18 bits X NTAPS
 `else 
 	firromI_1024 #(.init_file("coefI8_1024.txt")) rom (caddr, clock, coef);	// coefficient ROM 18 bits X NTAPS
 `endif 
+`endif
 	// sample RAM 36 bits X 128;  36 bit == 18 bits I and 18 bits Q
 	// sign extend the input samples; they remain at 16 bits
 	wire [35:0] sx_input;

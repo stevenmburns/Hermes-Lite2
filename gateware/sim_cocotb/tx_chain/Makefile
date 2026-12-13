@@ -18,6 +18,14 @@ else
 CICTAG = reg
 endif
 
+# hl2b5up_cicfir12_hbtx stores half the symmetric TX FIR coefficients and
+# folds the address.  Run with TX_FIR_HALF_ROM=1 to test that ROM.
+TX_FIR_HALF_ROM ?=
+ifneq ($(TX_FIR_HALF_ROM),)
+COMPILE_ARGS += +define+TX_FIR_HALF_ROM=1
+ROMTAG = _half
+endif
+
 VERILOG_SOURCES += $(PWD)/tb_tx_chain.sv
 VERILOG_SOURCES += $(RXCHAIN)/altsyncram_model.v
 VERILOG_SOURCES += $(TOPDIR)/radio_openhpsdr1/FirInterp8_1024.v
@@ -42,7 +50,7 @@ UPTAG = cordic
 endif
 
 # One build directory per configuration, so switching does not reuse objects.
-SIM_BUILD = sim_build_$(CICTAG)_$(UPTAG)
+SIM_BUILD = sim_build_$(CICTAG)_$(UPTAG)$(ROMTAG)
 
 TOPLEVEL = tb_tx_chain
 
@@ -55,6 +63,7 @@ export TOPLEVEL_LANG
 MODULE=test_tx_chain
 
 MIF_FILES = $(TOPDIR)/radio_openhpsdr1/firrom/coefI8_1024.mif \
+            $(TOPDIR)/radio_openhpsdr1/firrom/coefI8_1024_half.mif \
             $(TOPDIR)/nco/sincos_coarse.mif
 
 CUSTOM_SIM_DEPS += rom_images.stamp
