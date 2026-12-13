@@ -88,6 +88,12 @@ and high temperature); "met" is setup and hold at every corner.
 | MPFS095T (FCSG325) | 12 | 13,457 (14.4%) | 14,944 (16.0%) | 56 (19.2%) | 20 (6.5%) | 59 (6.7%) | 2.50 / 2.67, met |
 | MPFS160T (FCVG484) | 12 | 13,457 (8.4%) | 14,944 (9.3%) | 56 (11.2%) | 20 (3.8%) | 59 (3.9%) | 2.56 / 2.81, met |
 
+Rerun at hl2-dev 447bb62 (75.50 plus the 75.51 centre-spike fix and the
+75.60 merges, whose RX384_DBL changes this build does not enable), MPFS095T,
+NR=12: 13,317 4LUTs (14.2%), 14,944 DFFs, 56 math blocks, 20 LSRAM, 59 uSRAM;
+worst setup slack 1.91 ns on clk and 2.74 ns on clk_2x, setup and hold met at
+every corner. The simulation still passes and matches the HL2 bench bit for bit.
+
 clk is 76.8 MHz (13.02 ns) and clk_2x 153.6 MHz (6.51 ns). The MPFS095T has
 93,516 4LUTs and DFFs, 292 math blocks, 308 LSRAM and 876 uSRAM blocks.
 
