@@ -98,6 +98,7 @@ module stream_fifo #(
 
     dcfifo_mixed_widths #(
       .intended_device_family (DEVICE_FAMILY),
+      .lpm_hint               (LPM_HINT),
       .lpm_numwords           (NUMWORDS),
       .lpm_showahead          (SHOWAHEAD),
       .lpm_type               ("dcfifo_mixed_widths"),
@@ -200,6 +201,12 @@ end
 stream_fifo #(
   .WIDTH_W  (9),
   .WIDTH_R  (36),
+`ifdef DSIQ_M9K_X9
+  // At 8K words and more Quartus slices the RAM 8192x1, which leaves each
+  // M9K's ninth (parity) bit unused: 18 M9K for 16K x 9. Capping the depth at
+  // 1024 gives 1024x9 slices that use all 9216 bits: 16 M9K.
+  .LPM_HINT ("MAXIMUM_DEPTH=1024"),
+`endif
   .NUMWORDS (depth),
   .WIDTHU_W (wrbits),
   .WIDTHU_R (rdbits)

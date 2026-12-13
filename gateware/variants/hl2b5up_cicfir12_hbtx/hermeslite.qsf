@@ -59,6 +59,8 @@ set_global_assignment -name VERILOG_MACRO "TX_CIC_MEM=1"
 # an altshift_taps RAM (one M9K, about 100 LEs).
 set_global_assignment -name VERILOG_MACRO "NCO_FINE_MULT=1"
 set_global_assignment -name VERILOG_MACRO "TX_FIR_HALF_ROM=1"
+# The 16K x 9 TX I/Q FIFO in 1024x9 slices (16 M9K) rather than 8192x1 (18).
+set_global_assignment -name VERILOG_MACRO "DSIQ_M9K_X9=1"
 set_instance_assignment -name AUTO_SHIFT_REGISTER_RECOGNITION OFF -to "hermeslite_core:hermeslite_core_i|radio:radio_i|cic_fir_shared:shared_cic_fir|hb_iir_shared:hb"
 set_global_assignment -name PROJECT_OUTPUT_DIRECTORY build
 source ../../boards/hl2b5up/general.tcl
