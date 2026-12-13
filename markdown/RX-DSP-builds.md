@@ -21,6 +21,9 @@ plots:
 - **Dotted lines.** Where the new stage's response repeats (its input rate).
 - **Phase.** Shown with the constant delay removed, and left out below −60 dB.
 
+[RX384-DSP.md](RX384-DSP.md) does the same at 384 ksps for 75.60's two 384k
+chains (6 to 10 receivers, and the double-rate chain for 1 to 5).
+
 At 96 and 48 ksps the pictures are the same with every frequency halved or
 quartered. Only the first CIC stays put, and it is flat across the band
 anyway.
