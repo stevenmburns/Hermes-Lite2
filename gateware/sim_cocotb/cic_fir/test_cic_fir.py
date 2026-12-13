@@ -346,7 +346,7 @@ async def tones_384(dut):
     nfr = 25 * (512 + 80)
     t = np.arange(nfr) / FS1
     X = np.zeros((NS, nfr), dtype=np.int64)
-    for c, (f, A) in enumerate(TONES_384):
+    for c, (f, A) in enumerate(TONES_384[:NS // 2]):   # one tone per stream pair
         ph = 2 * np.pi * f * t
         X[2 * c] = np.round(A * np.cos(ph))
         X[2 * c + 1] = np.round(A * np.sin(ph))
@@ -354,7 +354,7 @@ async def tones_384(dut):
     y = got[-1024:]
     assert len(y) == 1024, f"only {len(y)} outputs for the 1024-point FFT"
     failures = []
-    for c, (f, A) in enumerate(TONES_384):
+    for c, (f, A) in enumerate(TONES_384[:NS // 2]):   # one tone per stream pair
         Z = np.fft.fft((y[:, 2 * c] + 1j * y[:, 2 * c + 1]) / (A * OLD_GAIN)) / 1024
         k = int(np.argmax(np.abs(Z)))
         lvl = 20 * np.log10(abs(Z[k]) + 1e-20)
