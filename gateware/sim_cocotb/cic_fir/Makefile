@@ -12,6 +12,15 @@ export CIC_N
 # HB=1: the CIC_FIR_HB build (idea C, needs CIC_N=6): x2/5 at every rate, then hb_iir_shared.
 HB ?= 0
 export HB
+# DBL=1 (with HB=1, CIC_N=6, NS=20..24): build with RX384_DBL and run the
+# double-rate 384k mode (rate 3, dbl high); the test checks streams 0..9
+# against the model's 192k chain. RATE stays 2 (the model's rate).
+DBL ?= 0
+export DBL
+ifeq ($(DBL),1)
+SIM_BUILD ?= sim_build_ns$(NS)_n$(CIC_N)_hb_dbl
+COMPILE_ARGS += +define+RX384_DBL
+endif
 ifeq ($(HB),1)
 SIM_BUILD ?= sim_build_ns$(NS)_n$(CIC_N)_hb
 else

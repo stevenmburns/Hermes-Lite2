@@ -63,13 +63,29 @@
 // 384k (53 taps; slot 0 of the next run), and radio.v reads all receivers
 // within 2*NR clocks of it.
 
+// Double-rate 384k (RX384_DBL, CIC_N6 and CIC_FIR_HB builds with NS >= 20).
+// With dbl high at rx_rate 3, cic_s1 runs at R=8 (strobe1 every 8th clock) and
+// this block runs the 192k chain at twice the clock rate for streams 0..9
+// (receivers 0..4): second CIC R=5 to 1.92 MHz, the narrow x2/5 set to 768
+// kHz, and the half-band to 384 kHz, flat and alias-free to about 95% of the
+// band instead of 75%. Each block does twice the work per stream on half the
+// streams: the lanes take 5 streams each (streams 5..9 move to lane 1's slots
+// 0..4) and run their combs for 5, the FIR runs slot 0 only (unit g holds
+// stream g there), and the half-band makes 10-stream passes. Sample for
+// sample it is the 192k chain, so model.py's rate-2 output is the reference.
+// The mode is taken with rsel, when a decimation cycle ends; a switch costs a
+// transient, as any rate change does.
+
 module cic_fir_shared #(
   parameter NS = 24                       // I/Q streams, 1..36
 ) (
   input                       clock,
   input                       in_strobe,  // strobe1 of receiver 0
   input      [NS*18-1:0]      in_data,    // stream s at [s*18 +: 18]
-  input      [1:0]            rate,       // rx_rate: 0 48k, 1 96k, 2 or 3 192k
+  input      [1:0]            rate,       // rx_rate: 0 48k, 1 96k, 2 192k, 3 384k
+`ifdef RX384_DBL
+  input                       dbl,        // with rate 3: double-rate mode, streams 0..9
+`endif
   output reg                  out_strobe = 1'b0,
   output     [NS*24-1:0]      out_data    // stream s at [s*24 +: 24]
 );
@@ -91,12 +107,22 @@ module cic_fir_shared #(
   wire [1:0] rsel_req = (rate == 2'd0) ? 2'd2 : (rate == 2'd1) ? 2'd1 : 2'd0;
   wire [4:0] cyc_last = (rsel == 2'd2) ? 5'd19 : (rsel == 2'd1) ? 5'd9 : 5'd4;
 
+  // dblm: double-rate mode in force, taken with rsel.
+`ifdef RX384_DBL
+  wire dbl_req = dbl && (rate == 2'd3);
+`else
+  wire dbl_req = 1'b0;
+`endif
+  reg  dblm = 1'b0;
+  localparam DS = 10;                     // streams in double-rate mode
+
   always @(posedge clock) begin
     if (in_strobe) begin
       ph <= 4'd0;
       if (cnt2 == cyc_last) begin
         cnt2 <= 5'd0;
         rsel <= rsel_req;
+        dblm <= dbl_req;
       end else begin
         cnt2 <= cnt2 + 5'd1;
       end
@@ -108,13 +134,38 @@ module cic_fir_shared #(
   wire dec_frame = (cnt2 == cyc_last);
 
   wire [NS*18-1:0] c2_data;
+  wire [NS*18-1:0] c2_lane;              // lane outputs in lane order
   wire [LANES-1:0] lane_done;
+
+`ifdef RX384_DBL
+`ifndef CIC_N6
+  RX384_DBL_needs_CIC_N6 error_no_cic_n6 ();
+`endif
+`ifndef CIC_FIR_HB
+  RX384_DBL_needs_CIC_FIR_HB error_no_hb ();
+`endif
+`endif
 
   genvar g;
   generate
     for (g = 0; g < LANES; g = g + 1) begin : LANE
       localparam FIRST = g * L;
       localparam COUNT = (NS - FIRST < L) ? NS - FIRST : L;
+      wire [COUNT*18-1:0] lane_in;
+`ifdef RX384_DBL
+      // Double-rate mode: lane 1's slots 0..4 take streams 5..9.
+      if (g == 1) begin : DBL_IN
+        if (COUNT > DS / 2) begin : REST
+          assign lane_in[COUNT*18-1:(DS/2)*18] = in_data[(FIRST+DS/2)*18 +: (COUNT-DS/2)*18];
+        end
+        assign lane_in[(DS/2)*18-1:0] = dblm ? in_data[(DS/2)*18 +: (DS/2)*18]
+                                             : in_data[FIRST*18 +: (DS/2)*18];
+      end else begin : IN
+        assign lane_in = in_data[FIRST*18 +: COUNT*18];
+      end
+`else
+      assign lane_in = in_data[FIRST*18 +: COUNT*18];
+`endif
 `ifdef CIC_N6
       cic_r5_lane6 #(.L(COUNT)) lane (
 `else
@@ -124,12 +175,30 @@ module cic_fir_shared #(
         .ph       (ph),
         .dec_frame(dec_frame),
         .rsel     (rsel),
-        .in_data  (in_data[FIRST*18 +: COUNT*18]),
-        .out_data (c2_data[FIRST*18 +: COUNT*18]),
+`ifdef RX384_DBL
+        .dbl      (dblm),
+`endif
+        .in_data  (lane_in),
+        .out_data (c2_lane[FIRST*18 +: COUNT*18]),
         .done     (lane_done[g])
       );
     end
   endgenerate
+
+  // Double-rate mode: streams 5..9 come back from lane 1's slots 0..4.
+`ifdef RX384_DBL
+  generate
+    if (NS < 2 * DS || LANES != 2 || L < DS) begin : BAD_NS
+      RX384_DBL_needs_NS_20_to_24 error_ns ();
+    end
+  endgenerate
+  assign c2_data[(DS/2)*18-1:0] = c2_lane[(DS/2)*18-1:0];
+  assign c2_data[DS*18-1:(DS/2)*18] = dblm ? c2_lane[L*18 +: (DS/2)*18]
+                                           : c2_lane[DS*18-1:(DS/2)*18];
+  assign c2_data[NS*18-1:DS*18] = c2_lane[NS*18-1:DS*18];
+`else
+  assign c2_data = c2_lane;
+`endif
 
   //-------------------------------------------------------------------- FIR
 `ifdef CIC_N6
@@ -223,7 +292,7 @@ module cic_fir_shared #(
         run_go <= (dcnt == 3'd4) || (fm && dcnt == 3'd1);
         run_par <= (dcnt == 3'd1);
 `ifdef CIC_FIR_HB
-        if (dcnt == 3'd4) nb <= (rate != 2'd3);
+        if (dcnt == 3'd4) nb <= (rate != 2'd3) || dblm;
 `else
         if (dcnt == 3'd4) fm <= (rate == 2'd3);
 `endif
@@ -259,7 +328,7 @@ module cic_fir_shared #(
       rk    <= 7'd0;
       base  <= wp - 7'd1;                        // newest sample
       par   <= run_par;
-      jlast <= S - 1;
+      jlast <= dblm ? 2'd0 : S - 1;              // double rate: slot 0 holds streams 0..9
       // Odd phase: 52 taps plus crom[256 + 105] = 0, so both phases take 53
       // clocks a slot: 159 a run, within the 160 before the next can start.
       klast <= fm ? FIR384_NTAPS / 2 : FIR_NTAPS - 1;
@@ -347,10 +416,11 @@ module cic_fir_shared #(
 `ifdef CIC_FIR_HB
   // fin_d: every FIR result is in place. The half-band reads them in its first
   // pass (NS + 1 clocks); the FIR overwrites them no sooner than about 80 clocks on.
-  hb_iir_shared #(.NS(NS), .F(HBF)) hb (
+  hb_iir_shared #(.NS(NS), .F(HBF), .HS(DS)) hb (
     .clock     (clock),
     .in_strobe (fin_d),
     .bypass    (~nb_done),
+    .half      (dblm),
     .in_data   (fir_data),
     .out_strobe(hb_strobe),
     .out_data  (out_data),
@@ -618,6 +688,9 @@ module cic_r5_lane6 #(
   input       [3:0]         ph,
   input                     dec_frame,
   input       [1:0]         rsel,         // 0 R=5, 1 R=10, 2 R=20
+`ifdef RX384_DBL
+  input                     dbl,          // 8-clock frames: combs for slots 0..4 only
+`endif
   input       [L*18-1:0]    in_data,
   output reg  [L*18-1:0]    out_data = {L*18{1'b0}},
   output reg                done = 1'b0
@@ -710,8 +783,19 @@ module cic_r5_lane6 #(
   reg [2:0]    ck_d = 3'd0;
   reg [24:0]   carry = 25'd0;
 
-  wire cstart = dec_frame && (ph == L + 1) && !crun;
-  wire clast  = crun && (cs == L - 1) && (ck == 3'd5);
+  // Double-rate mode: 8-clock frames, so the integrators reach slots 0..7 and
+  // the combs run for slots 0..4 from phase 6 (30 clocks, inside the 40-clock
+  // decimation frame; bank[s] is read by clock 7 + 6s, rewritten at 41 + s).
+`ifdef RX384_DBL
+  localparam LD = (L < 5) ? L : 5;
+  wire [AW-1:0] clast_s = dbl ? LD - 1 : L - 1;
+  wire [3:0]    cst_ph  = dbl ? LD + 1 : L + 1;
+`else
+  wire [AW-1:0] clast_s = L - 1;
+  wire [3:0]    cst_ph  = L + 1;
+`endif
+  wire cstart = dec_frame && (ph == cst_ph) && !crun;
+  wire clast  = crun && (cs == clast_s) && (ck == 3'd5);
 
   always @(posedge clock) begin
     if (cstart) begin
@@ -761,7 +845,7 @@ module cic_r5_lane6 #(
     end
     if (d6_v) begin
       out_data[d6_s*18 +: 18] <= drnd[24:7];
-      if (d6_s == L - 1) done <= 1'b1;
+      if (d6_s == clast_s) done <= 1'b1;
     end
   end
 

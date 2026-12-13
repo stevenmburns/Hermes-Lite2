@@ -77,6 +77,14 @@ else
 $(error CHAIN must be full, cic, cicshared, cicfir or cicfirhb)
 endif
 
+# DBL=1 (CHAIN=cicfirhb, NR >= 10): build with RX384_DBL, the double-rate 384k
+# mode, and run test_dbl_384.
+ifeq ($(DBL),1)
+COMPILE_ARGS += +define+RX384_DBL=1
+SIM_BUILD := $(SIM_BUILD)_dbl
+endif
+export DBL
+
 ifneq ($(TX),)
 COMPILE_ARGS += -GNT=1 -GVNA=0
 # TX=cordic builds the stock cpl_cordic upconverter instead, for comparison;
