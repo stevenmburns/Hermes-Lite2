@@ -8,6 +8,7 @@ module tb_cic_fir #(parameter NS = 24) (
   input  logic              clk,
   input  logic [NS*18-1:0]  x_next,
   input  logic [1:0]        rate,
+  input  logic              dbl,          // RX384_DBL: strobe1 every 8th clock, dut.dbl
   output logic              strobe1,
   output logic              dut_strobe,
   output logic [NS*24-1:0]  dut_data
@@ -15,9 +16,10 @@ module tb_cic_fir #(parameter NS = 24) (
 
   logic [3:0] cnt1 = 4'd0;
   initial strobe1 = 1'b0;
+  // As receiver_ciconly.v: every 16th clock, or every 8th with dbl.
   always @(posedge clk) begin
-    if (cnt1 == 4'd15) begin cnt1 <= 4'd0; strobe1 <= 1'b1; end
-    else begin cnt1 <= cnt1 + 4'd1; strobe1 <= 1'b0; end
+    cnt1    <= cnt1 + 4'd1;
+    strobe1 <= dbl ? (cnt1[2:0] == 3'd7) : (cnt1 == 4'd15);
   end
 
   logic [NS*18-1:0] x = '0;
@@ -25,6 +27,9 @@ module tb_cic_fir #(parameter NS = 24) (
 
   cic_fir_shared #(.NS(NS)) dut (
     .clock(clk), .in_strobe(strobe1), .in_data(x), .rate(rate),
+`ifdef RX384_DBL
+    .dbl(dbl),
+`endif
     .out_strobe(dut_strobe), .out_data(dut_data));
 
 endmodule

@@ -221,6 +221,15 @@ wire signed [23:0] shr_q          [0:MAXRX-1];
 
 logic [5:0]  synced_receivers   = 6'h00;
 
+`ifdef RX384_DBL
+// Double-rate 384k: at 384k with 5 receivers or fewer (last_chan <= 4), cic_s1
+// runs at R=8 and cic_fir_shared runs its 192k chain at twice the rate for
+// receivers 0..4: flat and alias-free to about 95% of the band instead of 75%.
+// With 6 or more the 384k chain is the usual one.
+logic        rx_dbl             = 1'b0;
+always @(posedge clk) rx_dbl <= (rx_rate == 2'b11) && (last_chan <= 4'd4);
+`endif
+
 
 genvar c, p;
 
@@ -559,6 +568,9 @@ end endgenerate
           .rate(rate),
           .mixdata_I(mixdata_i[0]),
           .mixdata_Q(mixdata_q[0]),
+`ifdef RX384_DBL
+          .dbl(rx_dbl),
+`endif
           .out_strobe(rx0_strobe),
           .out_data_I(rx0_out_I),
           .out_data_Q(rx0_out_Q),
@@ -593,6 +605,9 @@ end endgenerate
           .rate(rate),
           .mixdata_I(mixdata_i[c]),
           .mixdata_Q(mixdata_q[c]),
+`ifdef RX384_DBL
+          .dbl(rx_dbl),
+`endif
           .out_strobe(rx_data_rdy[c]),
           .out_data_I(rx_data_i[c]),
           .out_data_Q(rx_data_q[c])
@@ -643,6 +658,9 @@ end endgenerate
     .in_data   (shr_in),
 `ifdef CIC_FIR
     .rate      (rx_rate),
+`endif
+`ifdef RX384_DBL
+    .dbl       (rx_dbl),
 `endif
     .out_strobe(shr_strobe),
     .out_data  (shr_out)

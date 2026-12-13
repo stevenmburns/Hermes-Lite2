@@ -27,6 +27,13 @@ import model
 
 NS = int(os.environ.get("NS", "24"))
 RATE = int(os.environ.get("RATE", "2"))
+# DBL=1: the double-rate 384k mode (RX384_DBL). The DUT gets rate 3 and dbl;
+# sample for sample it is the 192k chain on streams 0..9, so RATE must be 2
+# (the model's rate) and only those streams are compared.
+DBL = os.environ.get("DBL", "0") == "1"
+assert not DBL or (RATE == 2 and model.HB and NS >= 20), "DBL=1 needs RATE=2, HB=1, NS >= 20"
+NA = 10 if DBL else NS                       # streams compared
+DBL_LEAD = 80                                 # DBL: outputs of zero input first
 RSEL = model.RATE_RSEL[RATE]
 R = model.RSEL_R[RSEL]
 HOLD = 2 * 12 + 6
@@ -99,7 +106,9 @@ def align(X, got, rate_options, skip):
     for ri, rates in enumerate(rate_options):
         for c0 in range(5):                    # power-up is R=5
             for q in range(5):
-              for hb0 in (0,):          # the half-band's branch order starts at power-up
+              # the half-band's branch order starts at power-up; in DBL mode
+              # the runs before the mode is in force can leave it either way
+              for hb0 in ((0, 1) if DBL else (0,)):
                 m = model.chain_all(X[:1], c0, q, rates, hb0=hb0)[0][0]
                 for off in range(-3, 4):
                     a, b = skip + max(0, -off), skip + max(0, off)
@@ -112,8 +121,9 @@ def align(X, got, rate_options, skip):
 async def run(dut, X, label, rates=None, skip=0, n_out=None, gap_set=None):
     """rates: per-frame rx_rate (None: RATE throughout)."""
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+    dut.dbl.value = 1 if DBL else 0
     if rates is None:
-        dut.rate.value = RATE
+        dut.rate.value = 3 if DBL else RATE
         rate_options = [RATE]
     else:
         # The bench cannot pin the frame on which the RTL sees a change, so try
@@ -122,6 +132,14 @@ async def run(dut, X, label, rates=None, skip=0, n_out=None, gap_set=None):
         rate_options = [np.concatenate((np.full(d, rates[0]), rates[:len(rates) - d])) if d >= 0
                         else np.concatenate((rates[-d:], np.full(-d, rates[-1])))
                         for d in range(-2, 3)]
+    if DBL:
+        # dblm switches on when the first decimation cycle ends; until then lane
+        # 1's slots 0..4 integrate streams 10..14, and a pruned CIC never washes
+        # that out bit-exactly, and the half-band's first runs (before the mode
+        # is in force) leave its IIR state off the model's for about 60 outputs.
+        # So 80 outputs of zeros first: every state settles before the data.
+        X = np.concatenate((np.zeros((X.shape[0], DBL_LEAD * 25), dtype=np.int64), X), axis=1)
+        skip = max(skip, DBL_LEAD)
     if n_out is None:
         n_out = X.shape[1] // (5 * R) * (2 if RATE == 3 else 1) - 3
     out, gaps, holds = [], [], []
@@ -138,25 +156,25 @@ async def run(dut, X, label, rates=None, skip=0, n_out=None, gap_set=None):
     assert len({h[:3] + h[7:] for h in hits}) == 1, f"{label}: expected one alignment, found {hits}"
     c0, q, off, ri, a, b, n, hb0 = hits[0]
     m_all = model.chain_all(X, c0, q, rate_options[ri], NS, hb0=hb0)[0]
-    bad = int(np.count_nonzero(got[a:a + n] != m_all[:, b:b + n].T))
-    nonzero = int(np.count_nonzero(got[a:a + n]))
+    bad = int(np.count_nonzero(got[a:a + n, :NA] != m_all[:NA, b:b + n].T))
+    nonzero = int(np.count_nonzero(got[a:a + n, :NA]))
     dut._log.info("%s: %d outputs x %d streams compared, %d mismatches, %d nonzero; "
                   "c0 %d fir phase %d offset %d schedule shift %d; strobe gaps %s; "
                   "out_data held %d..%d clocks after out_strobe",
-                  label, n, NS, bad, nonzero, c0, q, off, (ri - 2) if rates is not None else 0,
+                  label, n, NA, bad, nonzero, c0, q, off, (ri - 2) if rates is not None else 0,
                   sorted(set(gaps)),
                   min(holds), max(holds))
-    assert nonzero > n * NS // 2, "output mostly zero: not exercised"
+    assert nonzero > n * NA // 2, "output mostly zero: not exercised"
     assert bad == 0
     if gap_set is None:
-        gap_set = {160, 240} if RATE == 3 else {80 * R}
+        gap_set = {160, 240} if RATE == 3 else {(40 if DBL else 80) * R}
         g = set(gaps[2:])                      # the first outputs are still at R=5
     else:
         g = set(gaps)
     assert g <= gap_set, f"strobe spacing {sorted(set(gaps))}"
     assert min(gaps) >= min(gap_set), f"strobe spacing {min(gaps)} < {min(gap_set)}"
     assert min(holds) >= HOLD, f"out_data changed {min(holds)} clocks after out_strobe"
-    return got[a:a + n]
+    return got[a:a + n, :NA]
 
 
 @cocotb.test()
@@ -227,8 +245,11 @@ async def test_saturation(dut):
     nfr = 5 * R * 400
     pat = worst_case_pattern()
     X = np.zeros((NS, nfr), dtype=np.int64)
+    # DBL compares streams 0..9 only, and the model saturates only from roll 14
+    # on (rolls 20..29 reach both limits), so DBL starts the rolls at 20.
+    r0 = 20 if DBL else 0
     for s in range(NS):
-        x = np.roll(np.tile(pat, nfr // len(pat) + 2), 37 * s)[:nfr]
+        x = np.roll(np.tile(pat, nfr // len(pat) + 2), 37 * (s + r0))[:nfr]
         X[s] = x if s % 2 == 0 else -x - 1
     got = await run(dut, X, f"saturation, R={R}")
     hi = int(np.count_nonzero(got == (1 << 23) - 1))
@@ -260,7 +281,7 @@ async def test_tones(dut):
     hq, sh = model.load_coefs()
     sc = 5 / R
     fout, fin = 192e3 * sc, 960e3 * sc
-    freqs = [(f * sc, f in PASS_KHZ) for f in (PASS_KHZ + ALIAS_KHZ)][:NS // 2]
+    freqs = [(f * sc, f in PASS_KHZ) for f in (PASS_KHZ + ALIAS_KHZ)][:NA // 2]
     # The half-band rings after a tone starts (an impulse is still -47 dB after
     # 0.4 ms, below -114 dB by 1.6 ms), so HB builds settle for 400 outputs.
     nfr = 5 * R * (1024 + (400 if model.HB else 80))
@@ -318,6 +339,8 @@ async def test_tones(dut):
 async def test_rate_switch(dut):
     """192k, then 48k, then 96k, then 192k, on random input: every output,
     including those across each switch, must match the model."""
+    if DBL:
+        return                                 # rate switching is not part of the DBL bench
     rng = np.random.default_rng(3)
     seg = [(2, 5 * 5 * 150), (0, 5 * 20 * 120), (1, 5 * 10 * 120), (2, 5 * 5 * 150)]
     rates = np.concatenate([np.full(nf, r) for r, nf in seg])
@@ -385,6 +408,8 @@ async def tones_384(dut):
 async def test_rate_switch_384(dut):
     """192k, 384k, 48k, 384k, 192k on random input: every output must match the model,
     with all receivers live at 384k."""
+    if DBL:
+        return                                 # rate switching is not part of the DBL bench
     rng = np.random.default_rng(4)
     seg = [(2, 25 * 150), (3, 25 * 150), (0, 100 * 120), (3, 25 * 150), (2, 25 * 150)]
     rates = np.concatenate([np.full(nf, r) for r, nf in seg])

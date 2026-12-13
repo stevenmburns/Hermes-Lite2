@@ -89,3 +89,15 @@ Results (Verilator 5, cocotb 2):
       pass   9.4 .. 79.9 kHz: +0.129 .. -0.368 dB, each within 0.001 dB of design
       FIR images (112, 152, 222, 324 kHz): -101.3 to -127.2 dBc
       CIC images (900, 1040 kHz):          -92.1, -86.7 dBc
+
+
+## Double-rate 384k (DBL=1)
+
+`make NS=20 CIC_N=6 HB=1 DBL=1 RATE=2 COCOTB_TEST_FILTER=<test>` builds with
+`RX384_DBL` and drives rate 3 with `dbl` high and strobe1 every 8th clock.
+Sample for sample the block then runs the 192k chain on streams 0..9, so the
+test compares those against the model at rate 2 and expects outputs exactly
+200 clocks apart. It feeds 80 outputs of zeros first: the mode takes effect
+when the first decimation cycle ends, and until then lane 1 and the half-band
+run on other streams' state. test_saturation starts its pattern rolls at 20 so
+10 streams reach both limits. The rate-switch tests do not run with DBL.

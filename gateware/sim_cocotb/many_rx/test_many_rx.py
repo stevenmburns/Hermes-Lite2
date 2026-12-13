@@ -87,7 +87,8 @@ async def command(dut, addr, data):
 COMMAND_CLOCKS = 7  # clocks per command() call
 
 
-async def run_capture(dut, tunings, outputs, compare=True, pad_to=None):
+async def run_capture(dut, tunings, outputs, compare=True, pad_to=None,
+                      general=None, nch=NR, period=OUT_PERIOD):
     """Reset, tune channel c to tunings[c] Hz, capture `outputs` frames.
 
     Returns (frames, meta): frames[k] is an (NR, 2) array of signed (I, Q) for
@@ -95,7 +96,9 @@ async def run_capture(dut, tunings, outputs, compare=True, pad_to=None):
     raw per-word timing for the stream-format checks. compare=False skips
     the CHAIN=cic / cicshared capture comparison. pad_to=n waits as long as
     n frequency commands would take, so reset is released on the same clock
-    whatever NR is (the ADC replay runs throughout).
+    whatever NR is (the ADC replay runs throughout). general: the
+    CMDA_GENERAL word (default 192 ksps, NR receivers); nch: receivers per
+    frame it asks for; period: clocks per output.
     """
     dut.rst.value = 1
     dut.capture.value = 0
@@ -110,7 +113,8 @@ async def run_capture(dut, tunings, outputs, compare=True, pad_to=None):
     await ClockCycles(dut.clk, 20)
     # Tune while reset is held: the command decoder is not reset, and every
     # NCO phase accumulator then starts from zero on the same clock.
-    general = (RX_RATE_192K << 24) | ((NR - 1) << 3)
+    if general is None:
+        general = (RX_RATE_192K << 24) | ((NR - 1) << 3)
     await command(dut, CMDA_GENERAL, general)
     for c, f in enumerate(tunings):
         await command(dut, RXFREQ_ADDR[c], int(f))
@@ -118,12 +122,12 @@ async def run_capture(dut, tunings, outputs, compare=True, pad_to=None):
         await ClockCycles(dut.clk, COMMAND_CLOCKS * (pad_to - len(tunings)))
     dut.rst.value = 0
     # Let every stage fill before recording.
-    await ClockCycles(dut.clk, OUT_PERIOD * 32)
+    await ClockCycles(dut.clk, period * 32)
     dut.capture.value = 1
     await ClockCycles(dut.clk, 2)    # let the tb reset its word count
-    want_words = 2 * NR * (outputs + SETTLE_OUTPUTS)
+    want_words = 2 * nch * (outputs + SETTLE_OUTPUTS)
     while int(dut.words.value) < want_words:
-        await ClockCycles(dut.clk, OUT_PERIOD * 64)
+        await ClockCycles(dut.clk, period * 64)
     dut.capture.value = 0
     await ClockCycles(dut.clk, 2)
 
@@ -137,11 +141,11 @@ async def run_capture(dut, tunings, outputs, compare=True, pad_to=None):
     # Start at the first word after a tlast, so frames are aligned.
     first = int(np.argmax(last)) + 1
     data, last, clock = data[first:], last[first:], clock[first:]
-    nframes = len(data) // (2 * NR)
-    data, last, clock = (a[:nframes * 2 * NR] for a in (data, last, clock))
-    frames = data.reshape(nframes, NR, 2)
-    meta = {"last": last.reshape(nframes, 2 * NR),
-            "clock": clock.reshape(nframes, 2 * NR)}
+    nframes = len(data) // (2 * nch)
+    data, last, clock = (a[:nframes * 2 * nch] for a in (data, last, clock))
+    frames = data.reshape(nframes, nch, 2)
+    meta = {"last": last.reshape(nframes, 2 * nch),
+            "clock": clock.reshape(nframes, 2 * nch)}
     frames = frames[SETTLE_OUTPUTS:]
     if compare:
         compare_with_cic(dut, frames)
@@ -759,3 +763,66 @@ async def test_tx_sequencing(dut):
     # Gate: every keyed scenario produced RF and an enable pulse.
     for name, m in results.items():
         assert "lead_us" in m, f"{name}: no RF or no enable"
+
+
+# ------------------------------------------------- double-rate 384k (RX384_DBL)
+
+DBL = os.environ.get("DBL") == "1"
+RX_RATE_384K = 3
+DBL_OFFSETS = [20_000, 100_000, 170_000, 182_000, 215_000]   # the last folds to -169 kHz
+
+
+def dbl_response_db(offset):
+    """The double-rate chain: cic_s1 at R=8, then the 192k chain at twice the
+    rate, so its response at offset is the 192k chain's at offset / 2."""
+    x = np.pi * offset / FS
+    c1 = 1.0 if abs(np.sin(x)) < 1e-15 else abs(np.sin(8 * x) / (8 * np.sin(x))) ** 4
+    return 20 * np.log10(c1 * designC.chain_gain_bench(offset / 2, 1))
+
+
+@cocotb.test(skip=not DBL)
+async def test_dbl_384(dut):
+    """384 ksps with 5 receivers (last_chan 4): the double-rate chain. Frames of
+    5 receivers every 200 clocks; one ADC tone, channel c tuned so it sits at
+    DBL_OFFSETS[c]: 20, 100, 170 and 182 kHz must match the analytic response
+    within 0.2 dB, and the 215 kHz tone, which folds onto -169 kHz, must be at
+    least 90 dB down. Then 6 receivers: the usual 384k chain, frames of 6."""
+    assert CHAIN == "cicfirhb" and NR >= 10, "DBL=1 needs CHAIN=cicfirhb, NR >= 10"
+    rate = 384_000
+    tone = tone_freq(14_070_000)
+    write_stim([(tone, 1800.0)])
+    tunings = [round(tone - o) for o in DBL_OFFSETS]
+    frames, meta = await run_capture(dut, tunings, outputs=4096, compare=False,
+                                     general=(RX_RATE_384K << 24) | (4 << 3), nch=5,
+                                     period=FS // rate)
+    lasts = meta["last"]
+    assert np.all(lasts[:, -1] == 1) and not np.any(lasts[:, :-1]), "tlast not on word 10 of each frame"
+    period = np.diff(meta["clock"][:, 0])
+    assert set(period.tolist()) == {FS // rate}, f"frame spacing {sorted(set(period.tolist()))}"
+    rows = []
+    for c, o in enumerate(DBL_OFFSETS):
+        x = frames[:, c, 0] + 1j * frames[:, c, 1]
+        w = np.kaiser(len(x), 20.0)
+        p = np.abs(np.fft.fftshift(np.fft.fft(x * w))) ** 2
+        f = np.fft.fftshift(np.fft.fftfreq(len(x), 1 / rate))
+        fo = (nco_freq(tunings[c]) - tone + rate / 2) % rate - rate / 2
+        k = int(np.argmin(np.abs(f - fo)))
+        rows.append(db(float(np.sum(p[max(0, k - WINDOW_HALF):k + WINDOW_HALF + 1]))))
+    ref = rows[0]
+    for c, o in enumerate(DBL_OFFSETS):
+        rel, want = rows[c] - ref, dbl_response_db(o) - dbl_response_db(DBL_OFFSETS[0])
+        dut._log.info("DBL offset %6.1f kHz: %8.2f dB   analytic %8.2f dB", o / 1e3, rel, want)
+        if o < rate / 2:
+            assert abs(rel - want) < 0.2, f"{o} Hz: {rel:.2f} dB vs {want:.2f}"
+        else:
+            assert rel < -90, f"alias from {o} Hz only {rel:.1f} dB down"
+
+    frames6, meta6 = await run_capture(dut, tunings + [tunings[0]], outputs=512, compare=False,
+                                       general=(RX_RATE_384K << 24) | (5 << 3), nch=6,
+                                       period=FS // rate)
+    lasts = meta6["last"]
+    assert np.all(lasts[:, -1] == 1) and not np.any(lasts[:, :-1]), "6 receivers: tlast not on word 12"
+    period6 = np.diff(meta6["clock"][:, 0])
+    assert abs(period6.mean() - FS // rate) < 1, f"6 receivers: mean spacing {period6.mean():.1f}"
+    dut._log.info("6 receivers at 384k: frames of 12 words, spacing %s (mean %.1f)",
+                  sorted(set(period6.tolist())), period6.mean())

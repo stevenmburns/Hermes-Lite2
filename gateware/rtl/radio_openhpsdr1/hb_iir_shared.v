@@ -44,14 +44,21 @@
 //
 // out_data[s] is written during branch 0's last pass and holds until the next
 // one, two runs later. out_strobe follows the last stream's write.
+//
+// half (sampled with in_strobe): passes of HS clocks for streams 0..HS-1, the
+// others left alone, so branch 0 takes 6 * HS + 6 clocks. cic_fir_shared's
+// double-rate 384k mode uses it (HS = 10: 66 clocks, in_strobe 80 or 120
+// clocks apart).
 
 module hb_iir_shared #(
   parameter NS = 24,                      // I/Q streams, 1..64
-  parameter F  = 4                        // fraction bits under the output LSB
+  parameter F  = 4,                       // fraction bits under the output LSB
+  parameter HS = 8                        // streams in a half run, 8..NS
 ) (
   input                       clock,
   input                       in_strobe,
   input                       bypass,     // with in_strobe: pass in_data through (dropping F bits)
+  input                       half,       // with in_strobe: passes of HS clocks, streams 0..HS-1 only
   input      [NS*(24+F)-1:0]  in_data,    // stream s at [s*(24+F) +: 24+F], signed
   output reg                  out_strobe = 1'b0,
   output reg [NS*24-1:0]      out_data = {NS*24{1'b0}},
@@ -90,19 +97,22 @@ module hb_iir_shared #(
   reg          byp = 1'b0;
   reg  [2:0]   k = 3'd0;
   reg  [SW-1:0] s = {SW{1'b0}};
+  reg          hr = 1'b0;                 // half run: SL is HS
   wire [2:0]   klast = br ? 3'd4 : 3'd5;
+  wire [SW-1:0] slast = hr ? HS - 1 : SL - 1;
 
   always @(posedge clock) begin
     if (in_strobe) begin
       if (busy) overrun <= 1'b1;
       busy  <= 1'b1;
       byp   <= bypass;
+      hr    <= half;
       br    <= phase & ~bypass;
       if (!bypass) phase <= ~phase;
       k     <= 3'd0;
       s     <= {SW{1'b0}};
     end else if (busy) begin
-      if (s == SL - 1) begin
+      if (s == slast) begin
         s <= {SW{1'b0}};
         if (k == klast) busy <= 1'b0;
         else k <= k + 3'd1;
@@ -111,7 +121,7 @@ module hb_iir_shared #(
     end
   end
 
-  wire          v0 = busy & (s < NS);
+  wire          v0 = busy & (s < NS);     // a half run's s never passes HS - 1
   wire [AW-1:0] a0 = {k, s};
 
   //--------------------------------------------------------------- memories
@@ -208,7 +218,7 @@ module hb_iir_shared #(
 
   always @(posedge clock) begin
     if (out4) out_data[s4*24 +: 24] <= byp4 ? x4[IW-1:F] : ysat;
-    out_strobe <= out4 & (s4 == NS - 1);
+    out_strobe <= out4 & (s4 == (hr ? HS - 1 : NS - 1));
   end
 
 endmodule
