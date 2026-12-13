@@ -72,13 +72,22 @@ def cic2(x, c0, rsel_req=0, rsel0=0):
     return out[0] if one else out
 
 
+# cic_s1's 2-bit floor leaves a -3/8 LSB mean, 17.88 LSB at the output; the
+# FIR's rounding constant adds it back (cic_fir_shared.v DCFIX).
+DCFIX9 = 9155
+
+
+def dcfix(shift):
+    return DCFIX9 << (shift - 9)
+
+
 def fir(z, fir_phase, h=None, shift=None):
     if h is None:
         h, shift = load_coefs()
     z = np.asarray(z, dtype=np.int64)
     full = np.convolve(z, h)[:len(z)]           # full[p] = sum_k h[k] z[p-k]
     acc = full[fir_phase::5]
-    y = (acc + (1 << (shift - 1))) >> shift
+    y = (acc + (1 << (shift - 1)) + dcfix(shift)) >> shift
     return np.clip(y, -(1 << 23), (1 << 23) - 1)
 
 

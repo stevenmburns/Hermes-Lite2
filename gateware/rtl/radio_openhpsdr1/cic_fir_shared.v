@@ -114,6 +114,14 @@ module cic_fir_shared #(
   localparam UNITS = (NS + S - 1) / S;
   localparam NSP   = UNITS * S;                  // padded stream count
 
+  // cic_s1 truncates its output by 2 bits (floor), which leaves every sample
+  // 3/8 LSB low on average. Through the second CIC and the FIR that is 17.88
+  // LSB at the 24-bit output, a spike at each receiver's centre frequency.
+  // DCFIX adds it back through the FIR's rounding constant (no extra logic):
+  // 9155 = 17.88 * 2^9, scaled to FIR_SHIFT.
+  localparam DCFIX9 = 9155;
+  localparam DCFIX  = DCFIX9 <<< (FIR_SHIFT - 9);
+
   // Pad the CIC output so every unit has S streams; extra streams read zero.
   wire [NSP*18-1:0] fir_in;
   assign fir_in[NS*18-1:0] = c2_data;
@@ -198,7 +206,7 @@ module cic_fir_shared #(
 
   generate
     for (g = 0; g < UNITS; g = g + 1) begin : UNIT
-      cic_fir_unit #(.S(S), .SHIFT(FIR_SHIFT)) unit (
+      cic_fir_unit #(.S(S), .SHIFT(FIR_SHIFT), .DCFIX(DCFIX)) unit (
         .clock  (clock),
         .wr_en  (wr_run),
         .wr_addr({wr_j, wp}),
@@ -219,7 +227,8 @@ endmodule
 // One FIR unit: S streams' delay lines in one RAM and one multiply-accumulate.
 module cic_fir_unit #(
   parameter S = 3,
-  parameter SHIFT = 13
+  parameter SHIFT = 13,
+  parameter DCFIX = 0                     // added to the rounding constant
 ) (
   input                    clock,
   input                    wr_en,
@@ -249,7 +258,7 @@ module cic_fir_unit #(
   // acc_next is the sum including this product; on the last tap it is the
   // result. Each sum starts from the rounding constant, so rounding costs no
   // adder, and the result is registered before it is shifted and saturated.
-  localparam signed [43:0] RND = 44'sd1 <<< (SHIFT - 1);
+  localparam signed [43:0] RND = (44'sd1 <<< (SHIFT - 1)) + DCFIX;
   wire signed [43:0] acc_next = (f2 ? RND : acc) + {{8{prod[35]}}, prod};
 
   reg signed [43:0] res = 44'sd0;
