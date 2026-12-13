@@ -123,4 +123,9 @@ set_global_assignment -name SEARCH_PATH ../../rtl/radio_openhpsdr1
 # -0.029 ns. Seed 2: worst +0.043 ns (clock_txoutputfast), +0.247 ns on
 # clock_ethrxintfast, +0.404 on clock_153p6MHz, +0.624 on clock_76p8MHz, hold
 # +0.150 ns, 20,849 LEs (93%), 66/66 M9K, 86/132 multipliers.
+# At ecc6b0a (+ RX384_DBL, the double-rate 384k mode) both seeds meet: seed 2
+# worst +0.043 ns (clock_txoutputfast), +0.282 ns on clock_153p6MHz, +0.434 on
+# clock_ethrxintfast, +1.045 on clock_76p8MHz, hold +0.158 ns, 21,118 LEs
+# (95%, +269 for the mode), 66/66 M9K. Seed 1: +0.326 / +0.408 / +0.492 ns,
+# 21,111 LEs.
 set_global_assignment -name SEED 2
