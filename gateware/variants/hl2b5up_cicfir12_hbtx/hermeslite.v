@@ -98,7 +98,8 @@ module hermeslite (
     .VERSION_MINOR    (60                               ),
     .IP           ({8'd0,8'd0,8'd0,8'd0}                ),
     .MAC          ({8'h00,8'h1c,8'hc0,8'ha2,8'h13,8'hdd}),
-    .NR           (12                                   ),
+    .DSIQ_FIFO_DEPTH(8192),           // 8 KB TX I/Q buffer (43 ms at 48 ksps): frees 8 M9K
+    .NR           (10                                   ),
     .NT           (1                                    ),
     .VNA          (0                                    ),
     .UART         (1                                    ),
