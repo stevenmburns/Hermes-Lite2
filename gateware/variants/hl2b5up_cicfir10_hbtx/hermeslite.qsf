@@ -113,7 +113,9 @@ set_global_assignment -name SEARCH_PATH ../../rtl/radio_openhpsdr1
 # (hb_iir_shared out1 shift-register RAM, not the FIR). Seed 2: +0.555 ns on
 # clock_76p8MHz, +0.586 ns on clock_153p6MHz, worst +0.043 ns
 # (clock_txoutputfast), 20,597 LEs (92%). Seed 3 also meets (+0.316 ns).
-# hl2b5up_cicfir12_hbtx (75.60 trial, 9e79f72 + NR=10 + 8 KB TX buffer) seed 1:
+# Renamed from hl2b5up_cicfir12_hbtx (NR is 10, not 12); the builds below ran
+# under the old name with identical sources.
+# hl2b5up_cicfir10_hbtx (75.60 trial, 9e79f72 + NR=10 + 8 KB TX buffer) seed 1:
 # worst +0.043 ns (clock_txoutputfast), hold +0.141 ns, 20,908 LEs (94%),
 # 66/66 M9K (100%), 86/132 multipliers. Without the smaller TX buffer NR=10 and
 # NR=8 do not place (73 and 70 M9K); NR=8 with it: 18,723 LEs, 61 M9K;

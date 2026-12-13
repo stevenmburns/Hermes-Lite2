@@ -2,7 +2,7 @@
 
 [RX12-DSP.md](RX12-DSP.md) and [RX-DSP-builds.md](RX-DSP-builds.md) build up
 the receive chains at 192 ksps one stage at a time. This page does the same at
-384 ksps for 75.60 (`hl2b5up_cicfir12_hbtx`: 10 receivers, the transmitter,
+384 ksps for 75.60 (`hl2b5up_cicfir10_hbtx`: 10 receivers, the transmitter,
 UART and ATU). At 384k, 75.60 picks one of two chains by how many receivers
 the host asks for:
 
