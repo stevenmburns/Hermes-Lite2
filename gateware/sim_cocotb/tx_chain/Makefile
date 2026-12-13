@@ -18,7 +18,7 @@ else
 CICTAG = reg
 endif
 
-# hl2b5up_cicfir12_hbtx stores half the symmetric TX FIR coefficients and
+# hl2b5up_cicfir10_hbtx stores half the symmetric TX FIR coefficients and
 # folds the address.  Run with TX_FIR_HALF_ROM=1 to test that ROM.
 TX_FIR_HALF_ROM ?=
 ifneq ($(TX_FIR_HALF_ROM),)
