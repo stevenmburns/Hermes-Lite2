@@ -115,4 +115,9 @@ set_global_assignment -name SEARCH_PATH ../../rtl/radio_openhpsdr1
 # 66/66 M9K (100%), 86/132 multipliers. Without the smaller TX buffer NR=10 and
 # NR=8 do not place (73 and 70 M9K); NR=8 with it: 18,723 LEs, 61 M9K;
 # NR=6 with the full buffer: 16,702 LEs, 58 M9K.
-set_global_assignment -name SEED 1
+# At 940d925 (NR=10, 16 KB TX buffer, the M9K savings above) seed 1 failed
+# clock_ethrxintfast by -0.174 ns (ip_recv state, not the FIFO) and seed 3 by
+# -0.029 ns. Seed 2: worst +0.043 ns (clock_txoutputfast), +0.247 ns on
+# clock_ethrxintfast, +0.404 on clock_153p6MHz, +0.624 on clock_76p8MHz, hold
+# +0.150 ns, 20,849 LEs (93%), 66/66 M9K, 86/132 multipliers.
+set_global_assignment -name SEED 2
