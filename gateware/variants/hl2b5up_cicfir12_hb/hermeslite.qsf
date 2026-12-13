@@ -94,4 +94,8 @@ set_global_assignment -name SEARCH_PATH ../../rtl/radio_openhpsdr1
 # At f4db7a2 (75.19, the same RTL) seed 1: worst +0.047 ns (clock_txoutputfast),
 # +0.586 ns on clock_153p6MHz, +1.503 ns on clock_76p8MHz, hold +0.144 ns,
 # 20,238 LEs (91%), 62/66 M9K.
-set_global_assignment -name SEED 1
+# At d40315c (75.51, centre-spike fix) seed 1 failed clock_76p8MHz by -0.055 ns
+# (hb_iir_shared out1 shift-register RAM, not the FIR). Seed 2: +0.555 ns on
+# clock_76p8MHz, +0.586 ns on clock_153p6MHz, worst +0.043 ns
+# (clock_txoutputfast), 20,597 LEs (92%). Seed 3 also meets (+0.316 ns).
+set_global_assignment -name SEED 2
