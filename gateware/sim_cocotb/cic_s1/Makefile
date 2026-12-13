@@ -7,6 +7,14 @@ PYTHON ?= python3
 FRAMES ?= 3000
 STIM_LEN = $(shell echo $$(( $(FRAMES) * 16 )))
 export FRAMES
+# DBL=0 or DBL=1 builds with RX384_DBL and drives dbl low or high (R=16 or
+# R=8, see model.py); unset builds without the option, as before.
+DBL ?=
+export DBL
+ifneq ($(DBL),)
+SIM_BUILD ?= sim_build_dbl$(DBL)
+DBL_ARGS = +define+RX384_DBL=1 -GDBL=$(DBL)
+endif
 SIM_BUILD ?= sim_build
 
 # The receiver under test; RX_V lets a candidate file stand in for it.
@@ -18,7 +26,7 @@ VERILOG_SOURCES += $(TOPDIR)/radio_openhpsdr1/cic_comb.v
 VERILOG_SOURCES += $(TOPDIR)/radio_openhpsdr1/cic_integrator.v
 
 TOPLEVEL = tb_cic_s1
-COMPILE_ARGS += -GSTIM_LEN=$(STIM_LEN) +define+CIC_SHARED=1 \
+COMPILE_ARGS += -GSTIM_LEN=$(STIM_LEN) +define+CIC_SHARED=1 $(DBL_ARGS) \
                 --timing -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC
 
 GPI_IMPL := vpi

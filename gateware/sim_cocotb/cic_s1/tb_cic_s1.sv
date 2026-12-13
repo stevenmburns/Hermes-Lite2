@@ -11,7 +11,8 @@
 `timescale 1ps/1ps
 
 module tb_cic_s1 #(
-  parameter STIM_LEN = 4096
+  parameter STIM_LEN = 4096,
+  parameter DBL      = 0                    // with RX384_DBL: drive dbl
 ) (
   output logic        clk,
   output logic [31:0] clk_count,
@@ -52,6 +53,9 @@ module tb_cic_s1 #(
     .rate       (6'd0),
     .mixdata_I  (mix_i),
     .mixdata_Q  (mix_q),
+`ifdef RX384_DBL
+    .dbl        (DBL != 0),
+`endif
     .out_strobe (out_strobe),
     .out_data_I (out_i),
     .out_data_Q (out_q),

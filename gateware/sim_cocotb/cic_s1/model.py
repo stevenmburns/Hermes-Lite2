@@ -22,8 +22,12 @@ import os
 import numpy as np
 
 FRAMES = int(os.environ.get("FRAMES", "3000"))
-R = 16
-STIM_LEN = FRAMES * R
+# DBL=1: the double-rate 384k mode (RX384_DBL, dbl high): R=8 and the input
+# shifted left 4 bits into the same register frame.
+DBL = os.environ.get("DBL", "0") == "1"
+R = 8 if DBL else 16
+IN_SHIFT = 4 if DBL else 0
+STIM_LEN = FRAMES * 16             # FRAMES frames of 16 clocks either way
 FULL = 1 << 17                     # 18-bit signed range is -FULL .. FULL - 1
 
 INTEG_W = (33, 30, 27, 24)
@@ -46,7 +50,7 @@ def integrators(x):
     A registered integrator's value in clock t is the sum of its inputs in
     clocks before t, so each stage is an exclusive running sum.
     """
-    v = np.asarray(x, dtype=np.int64)
+    v = np.asarray(x, dtype=np.int64) << IN_SHIFT
     for w, sh in zip(INTEG_W, INTEG_SHIFT):
         v = v >> sh
         s = np.concatenate(([0], np.cumsum(v)[:-1]))
@@ -78,7 +82,7 @@ def stimulus(seed=20261126):
     """
     rng = np.random.default_rng(seed)
     n = STIM_LEN
-    seg = (FRAMES // 8) * R
+    seg = (FRAMES // 8) * 16
     t = np.arange(n)
     i = np.zeros(n, dtype=np.int64)
     q = np.zeros(n, dtype=np.int64)
