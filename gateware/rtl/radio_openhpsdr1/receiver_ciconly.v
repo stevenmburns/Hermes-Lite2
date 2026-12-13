@@ -21,6 +21,7 @@ module cic_s1(
   input clock,
   input in_strobe,
   input  out_strobe,
+  input  dbl,                   // R=8 (out_strobe every 8th clock): input << 4
   input signed [17:0] in_data,
   output signed [17:0] out_data
 );
@@ -45,7 +46,12 @@ wire signed [19:0] comb4_data;
 
 // important that "in" be declared signed by wrapper code
 // so this assignment will sign-extend:
-assign integrator0_data = in_data;
+//
+// dbl: R=8 for the double-rate 384k mode. R^4 is 16 times smaller, so the
+// input goes in 4 bits higher: x * 2^4 * 8^4 = x * 16^4, the same frame, so
+// every register, truncation and the output scale stay as they are.
+wire signed [32:0] in_ext = in_data;
+assign integrator0_data = dbl ? (in_ext <<< 4) : in_ext;
 
 cic_integrator #(.WIDTH(33)) cic_integrator1_inst(
   .clock(clock),
@@ -210,6 +216,9 @@ module receiver_nco(
   input [5:0] rate,             //48k....384k
   input signed [17:0] mixdata_I,
   input signed [17:0] mixdata_Q,
+`ifdef RX384_DBL
+  input dbl,                    // double-rate 384k mode: cic_s1 at R=8
+`endif
 `ifdef CIC_SHARED
   output out_strobe,
   output signed [23:0] out_data_I,
@@ -245,14 +254,16 @@ reg [4:0] cnt2;
 
 assign debug = 34'h0;
 
+`ifdef RX384_DBL
+wire dbl_s1 = dbl;
+`else
+wire dbl_s1 = 1'b0;
+`endif
+
+// strobe1 every 16th clock (cnt1 = 15), or every 8th with dbl (cnt1 = 7, 15).
 always @(posedge clock) begin
-  if (cnt1 == 4'd15) begin
-    cnt1 <= 4'h0;
-    strobe1 <= 1'b1;
-  end else begin
-    cnt1 <= cnt1 + 4'h1;
-    strobe1 <= 1'b0;
-  end
+  cnt1    <= cnt1 + 4'h1;
+  strobe1 <= dbl_s1 ? (cnt1[2:0] == 3'd7) : (cnt1 == 4'd15);
 end
 
 always @(posedge clock) begin
@@ -275,6 +286,7 @@ cic_s1 cic_inst_I2(
     .clock(clock),
     .in_strobe(1'b1),
     .out_strobe(strobe1),
+    .dbl(dbl_s1),
     .in_data(mixdata_I),
     .out_data(decimA_real)
 );
@@ -284,6 +296,7 @@ cic_s1 cic_inst_Q2(
     .clock(clock),
     .in_strobe(1'b1),
     .out_strobe(strobe1),
+    .dbl(dbl_s1),
     .in_data(mixdata_Q),
     .out_data(decimA_imag)
 );
