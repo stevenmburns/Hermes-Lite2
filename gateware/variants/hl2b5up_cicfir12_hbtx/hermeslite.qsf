@@ -52,6 +52,14 @@ set_global_assignment -name VERILOG_MACRO "CIC_N6=1"
 set_global_assignment -name VERILOG_MACRO "CIC_FIR_HB=1"
 set_global_assignment -name VERILOG_MACRO "TX_NCO=1"
 set_global_assignment -name VERILOG_MACRO "TX_CIC_MEM=1"
+# M9K savings that pay for the full 16 KB TX I/Q buffer with 10 receivers:
+# the RX NCOs compute the fine angle by multiply instead of a ROM (one M9K per
+# mixer pair), the TX FIR keeps half its symmetric coefficient ROM (one M9K),
+# and the half-band's 3-deep control pipeline stays in registers rather than
+# an altshift_taps RAM (one M9K, about 100 LEs).
+set_global_assignment -name VERILOG_MACRO "NCO_FINE_MULT=1"
+set_global_assignment -name VERILOG_MACRO "TX_FIR_HALF_ROM=1"
+set_instance_assignment -name AUTO_SHIFT_REGISTER_RECOGNITION OFF -to "hermeslite_core:hermeslite_core_i|radio:radio_i|cic_fir_shared:shared_cic_fir|hb_iir_shared:hb"
 set_global_assignment -name PROJECT_OUTPUT_DIRECTORY build
 source ../../boards/hl2b5up/general.tcl
 source ../../boards/hl2b5up/pins.tcl

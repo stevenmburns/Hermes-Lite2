@@ -84,7 +84,13 @@ parameter         HL2LINK = 0;
 // M3 = 2^24 to round as version 2.7
 localparam M3 = 32'd16777216;
 
+`ifdef NCO_FINE_MULT
+// Fine angle by multiply instead of ROM: frees one M9K per mixer pair. The
+// worst NCO spur moves from -111.8 to -110.5 dBc (sim_cocotb/sincos model).
+localparam CALCTYPE = (NR > 5) ? 1 : 3;
+`else
 localparam CALCTYPE = (NR > 5) ? 0 : 3;
+`endif
 
 // Receiver arrays hold 12 channels: the 12 RX frequency registers
 // (CMDA_RXFREQ0..11) and nco_index decode reach channel 11 at most.

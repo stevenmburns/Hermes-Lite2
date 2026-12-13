@@ -15,8 +15,18 @@ module firromI_1024 (
   wire [17:0] sub_wire0;
   wire [17:0] q = sub_wire0[17:0];
 
+`ifdef TX_FIR_HALF_ROM
+  // The coefficients are symmetric, c[i] = c[1023-i], so the ROM holds the
+  // first 512 and the second half reads them backwards: 1023 - i is ~i[8:0].
+  localparam AW = 9;
+  wire [AW-1:0] rom_addr = address[9] ? ~address[8:0] : address[8:0];
+`else
+  localparam AW = 10;
+  wire [AW-1:0] rom_addr = address;
+`endif
+
   altsyncram  altsyncram_component (
-    .address_a (address),
+    .address_a (rom_addr),
     .clock0 (clock),
     .q_a (sub_wire0),
     .aclr0 (1'b0),
@@ -47,11 +57,11 @@ module firromI_1024 (
     altsyncram_component.intended_device_family = "Cyclone IV E",
     altsyncram_component.lpm_hint = "ENABLE_RUNTIME_MOD=NO",
     altsyncram_component.lpm_type = "altsyncram",
-    altsyncram_component.numwords_a = 1024,
+    altsyncram_component.numwords_a = 1 << AW,
     altsyncram_component.operation_mode = "ROM",
     altsyncram_component.outdata_aclr_a = "NONE",
     altsyncram_component.outdata_reg_a = "CLOCK0",
-    altsyncram_component.widthad_a = 10,
+    altsyncram_component.widthad_a = AW,
     altsyncram_component.width_a = 18,
     altsyncram_component.width_byteena_a = 1;
 endmodule
@@ -70,7 +80,14 @@ module firromI_1024 (
   input   clock;
   output  reg [17:0]  q;
 
+`ifdef TX_FIR_HALF_ROM
+  // Symmetric coefficients: first half stored, second half read backwards.
+  reg [17:0] rom[511:0];
+  wire [8:0] rom_addr = address[9] ? ~address[8:0] : address[8:0];
+`else
   reg [17:0] rom[1023:0];
+  wire [9:0] rom_addr = address;
+`endif
 
   initial
   begin
@@ -80,7 +97,7 @@ module firromI_1024 (
 
   always @ (posedge clock)
   begin
-    q <= rom[address];
+    q <= rom[rom_addr];
   end
 
 endmodule
