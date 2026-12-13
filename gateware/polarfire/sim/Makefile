@@ -18,7 +18,7 @@ export NR CHAIN
 # The four receive tests run; the others skip themselves here (the TX ones
 # need TX, cross-build XBUILD, the shared-CIC comparison CHAIN=cicshared).
 
-SIM_BUILD ?= sim_build_nr$(NR)$(if $(filter 1,$(XBUILD)),_xbuild)
+SIM_BUILD := sim_build_nr$(NR)$(if $(filter 1,$(XBUILD)),_xbuild)
 
 # XBUILD=1: test_cross_build_capture alone, with the top's direct command port
 # (see tb_pf_rx.sv); `make compare` checks it bit for bit against many_rx.
