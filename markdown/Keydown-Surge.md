@@ -116,8 +116,11 @@ The HL2 BOM uses two Mitsubishi RD15HVF1. The measured current is the total for 
 - **That spread matters for 74.2, less for the bias-held builds.** On 74.2 the kick takes the gate from 0 to about 3.5 V whatever the part, so a higher-threshold transistor conducts less, or not at all. With the bias held on, each board's bias is set for its own transistors, and the kick adds about 0.6 V on top, so the current should be similar on every board.
 - **The split may not be even.** If Q3 and Q4 have different thresholds, one takes more than half. At a 4.5 A total peak, a very uneven pair could briefly put one transistor near its 4 A rating. Not measured.
 
-## Possible fixes
+## Discussion
 
+Options, not recommendations:
+
+- **Leave it as it is** and find out whether the longer surge causes any real problem: transistor wear over many thousands of key-downs, stress on the drain regulator from repeated short-circuit cycling, or anything users can see or hear. The surge is within the transistors' ratings and doesn't touch RF at the default latency.
 - **Keep the drain supply on whenever the bias is on** (gateware: drive `pwr_envpa` like `pwr_envbias`). No ramp at key-down, so no surge and no slow start. Cost: the PA idles at about 0.23 A whenever it is enabled, including receive, and the drain is up during receive (receive noise not yet checked).
 - **Switch the bias with transmit again, but start it faster** (hardware: a 10 nF bypass cap on B109, the LP2985 datasheet value, instead of 0.1 µF). Keeps 74.2's short kick and should still fix the first dit. Not yet tried.
 - **Power the current sensor from an always-on rail** (hardware: lift U14 pin 3 off the drain supply). Fixes only the sensor's behaviour below 2.7 V, not the surge.
