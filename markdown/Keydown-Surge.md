@@ -5,10 +5,10 @@ Bench notes, 15 December 2026. Steve KK7KNB, with analysis by Claude Code.
 Every time the HL2 starts transmitting, the PA drain supply switches on. For a few milliseconds the two LDMOS transistors together conduct several amps with no RF.
 
 - **Stock 74.2:** this lasts about 1.5 ms. It is the PA current reading of 4095 that Dalton W5EIM reported 2 to 3 ms after a transmit request, so that reading is real current, not a meter fault.
-- **Builds that keep the bias on between overs** (the first-dit fix, in 75.2x/75.30 and the corrected 74.4): it lasts about 18 ms and carries about five times the energy.
+- **Builds that keep the bias on between overs** (the first-dit fix, in 75.2x and the corrected 74.4): it lasts about 18 ms and carries about five times the energy.
 - **Dalton's forward/reverse jump** (3600–4045 at the same moment) is not explained here. It did not reproduce on this bench at 0.15 W or 5 W.
 
-| Per key-down, drive 0, 40 m | Stock 74.2 (bias off between overs) | Bias held on (corrected 74.4, 75.30) |
+| Per key-down, drive 0, 40 m | Stock 74.2 (bias off between overs) | Bias held on (corrected 74.4, 75.2x) |
 |---|---|---|
 | Drain supply reaches 8 V | 1.2 ms | 17–18 ms |
 | Time above 1 A | 1.3 ms | 10.8 ms |
@@ -93,7 +93,7 @@ The one possible link to Dalton's forward/reverse jump is problem 3, which over-
 
 ## What this means
 
-- **The 4095 reading is real current.** A display hold, like the 30 ms hold in the 75.30 test build, hides a real event; it doesn't change what the PA does.
+- **The 4095 reading is real current.** Hiding it in the display would hide a real event; it wouldn't change what the PA does.
 - **RF is not affected at the default 20 ms latency.** The surge ends at 17–18 ms, just before RF starts. With 10 ms latency RF starts in the middle of the slow start, which matches the 4 dB leading-edge overshoot measured on 1 December.
 - **Is it harmful?** About 156 mJ per key-down on the bias-held builds, peaking near 25 W across the two LDMOS for a few milliseconds. That is modest for these parts as a pulse, but it happens with no RF, on every element of slow CW, and it holds the drain regulator in its short-circuit mode for about 10 ms each time.
 
