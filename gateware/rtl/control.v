@@ -126,6 +126,7 @@ logic         tr_disable = 1'b0;
 logic [11:0]  fwd_pwr;
 logic [11:0]  rev_pwr;
 logic [11:0]  bias_current;
+logic [11:0]  bias_current_rpt;      // bias_current, held at key-down (pa_cur_hold)
 logic [11:0]  temperature;
 
 logic         cmd_ack_i2c, cmd_ack_ad9866;
@@ -378,6 +379,16 @@ assign pwr_envpa = int_tx_on & ~vna & pa_enable;
 
 assign rffe_rfsw_sel = ~vna & pa_enable;
 
+// The current-sense reading is full scale for a few ms when the drain supply switches on; report the
+// value from before key-down for 30 ms instead (see pa_cur_hold.v).
+pa_cur_hold #(.HOLD_MS(30)) pa_cur_hold_i (
+  .clk       (clk),
+  .msec_pulse(msec_pulse),
+  .drain_on  (pwr_envpa),
+  .cur_in    (bias_current),
+  .cur_out   (bias_current_rpt)
+);
+
 
 // AD9866 Ctrl
 ad9866ctrl #(.FAST_LNA(FAST_LNA), .BYPASS_VERSA(BYPASS_VERSA)) ad9866ctrl_i (
@@ -485,7 +496,7 @@ always @(posedge clk) begin
       case( resp_addr)
         2'b00: iresp <= {3'b000,resp_addr, ext_cwkey, 1'b0, ptt_resp, 6'b000111, ~ext_txinhibit, (&clip_cnt), 8'h00, dsiq_status, VERSION_MAJOR[7:0]};
         2'b01: iresp <= {3'b000,resp_addr, ext_cwkey, 1'b0, ptt_resp, 4'h0, temperature, 4'h0, fwd_pwr};
-        2'b10: iresp <= {3'b000,resp_addr, ext_cwkey, 1'b0, ptt_resp, 4'h0, rev_pwr, 4'h0, bias_current};
+        2'b10: iresp <= {3'b000,resp_addr, ext_cwkey, 1'b0, ptt_resp, 4'h0, rev_pwr, 4'h0, bias_current_rpt};
         // Unused in stock HL. With ADC_METER: clipped samples, window number
         // and peak |ADC| for the last 6.8 ms window (see adc_meter.v).
         2'b11: iresp <= {3'b000,resp_addr, ext_cwkey, 1'b0, ptt_resp,
@@ -923,7 +934,7 @@ assign resp_control        = {ext_cwkey, ptt_resp, pa_exttr, pa_inttr, tx_on, cw
 assign temp                = temperature;
 assign fwdpwr              = fwd_pwr;
 assign revpwr              = rev_pwr;
-assign bias                = bias_current;
+assign bias                = bias_current_rpt;
 assign control_dsiq_status = dsiq_status;
 
 
