@@ -97,6 +97,25 @@ The one possible link to Dalton's forward/reverse jump is problem 3, which over-
 - **RF is not affected at the default 20 ms latency.** The surge ends at 17–18 ms, just before RF starts. With 10 ms latency RF starts in the middle of the slow start, which matches the 4 dB leading-edge overshoot measured on 1 December.
 - **Is it harmful?** About 156 mJ per key-down on the bias-held builds, peaking near 25 W across the two LDMOS for a few milliseconds. That is modest for these parts as a pulse, but it happens with no RF, on every element of slow CW, and it holds the drain regulator in its short-circuit mode for about 10 ms each time.
 
+## Can the transistors take it?
+
+The HL2 BOM uses two Mitsubishi RD15HVF1. The measured current is the total for both. They share one drain supply through T3 and get the same gate kick (B97/R92 and B105/R99), so each carries roughly half: about 1.5–2.3 A at the peak. Only Q3's gate was probed, so the even split is an assumption.
+
+| RD15HVF1 rating (Mitsubishi datasheet) | Rev. 2, Apr 2004 | Aug 2017 | Measured here, per transistor |
+|---|---|---|---|
+| Drain current, absolute max | 4 A | 4 A | ≈ 1.5–2.3 A peak (half of 3–4.5 A) |
+| Channel dissipation (Tc = 25 °C) | 48 W | 48 W | ≈ 12 W peak, for a few ms |
+| Thermal resistance, junction to case | 2.6 °C/W | 2.6 °C/W | |
+| Channel temperature, max | 150 °C | 150 °C | |
+| Drain to source voltage | 30 V | 30 V | ≤ 8 V during the surge |
+| Gate to source voltage | ±20 V | −5 to +10 V | 0 to 3.5 V |
+| Gate threshold (Vds 12 V, Ids 1 mA) | 1.5–2.5 V | 2.8–3.8 V | bias at 2.86 V gives ≈ 0.11 A each |
+
+- **Within the ratings, with margin.** About half the 4 A limit and a quarter of the dissipation rating, for milliseconds.
+- **The gate voltages fit the 2004 curve.** Its typical transfer curve gives roughly 1.5–2 A at 3.5 V and well under 1 A near 2.9 V, close to what was measured. The 2017 datasheet's typical curve doesn't conduct until about 4 V, so parts differ a lot between lots.
+- **That spread matters for 74.2, less for the bias-held builds.** On 74.2 the kick takes the gate from 0 to about 3.5 V whatever the part, so a higher-threshold transistor conducts less, or not at all. With the bias held on, each board's bias is set for its own transistors, and the kick adds about 0.6 V on top, so the current should be similar on every board.
+- **The split may not be even.** If Q3 and Q4 have different thresholds, one takes more than half. At a 4.5 A total peak, a very uneven pair could briefly put one transistor near its 4 A rating. Not measured.
+
 ## Possible fixes
 
 - **Keep the drain supply on whenever the bias is on** (gateware: drive `pwr_envpa` like `pwr_envbias`). No ramp at key-down, so no surge and no slow start. Cost: the PA idles at about 0.23 A whenever it is enabled, including receive, and the drain is up during receive (receive noise not yet checked).
