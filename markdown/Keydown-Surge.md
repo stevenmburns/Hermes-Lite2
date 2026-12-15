@@ -2,7 +2,7 @@
 
 Bench notes, 15 December 2026. Steve KK7KNB, with analysis by Claude Code.
 
-Every time the HL2 starts transmitting, the PA drain supply switches on. For a few milliseconds the two LDMOS transistors then conduct several amps with no RF.
+Every time the HL2 starts transmitting, the PA drain supply switches on. For a few milliseconds the two LDMOS transistors together conduct several amps with no RF.
 
 - **Stock 74.2:** this lasts about 1.5 ms. It is the PA current reading of 4095 that Dalton W5EIM reported 2 to 3 ms after a transmit request, so that reading is real current, not a meter fault.
 - **Builds that keep the bias on between overs** (the first-dit fix, in 75.2x/75.30 and the corrected 74.4): it lasts about 18 ms and carries about five times the energy.
