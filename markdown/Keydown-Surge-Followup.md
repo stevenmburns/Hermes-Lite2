@@ -8,7 +8,9 @@ Summary:
 - **A test build with the drain supply on whenever the PA is enabled and the bias switched with transmit** ([v75.90-drainon](https://github.com/stevenmburns/Hermes-Lite2/releases/tag/v75.90-drainon)) removes the key-down surge completely. It costs a regulator comb in receive while the PA is enabled, and it keeps 74.2's slow first dit.
 - **Two capacitor changes look like the real fix:** B109 smaller for the first dit, and B97/B105 at 10 nF to shrink the gate kick. With both, stock 74.2 sequencing should be fine with no gateware change. B97/B105 is an estimate so far, not a measurement.
 
-![PA current at key-down: stock 74.2, bias held, 75.90, and the 10 nF estimate](images/keydown_surge2/keydown_current.png)
+![PA current for two CW elements 100 ms apart, one build per row: stock 74.2, 74.2 with 10 nF B97/B105 (estimate), bias held, 75.90; dotted: B109 4.7 nF (estimate)](images/keydown_surge2/keydown_multiples.png)
+
+Each row is one build, with two 40 ms elements 100 ms apart on one time axis; shading is transmit. Row 2 is an estimate, not a measurement. The dotted lines in rows 2 and 4 add the B109 change (also estimated, see below).
 
 ## Why the bias hold is a problem
 
@@ -110,6 +112,8 @@ B109 is the LP2985's noise-bypass capacitor on BYP (U19 pin 4). TI's recommended
 - The gate is about 0.28 × +VBIAS, so the PA stays below threshold for most of that time.
 - Scaling from that measurement, 4.7 nF should start in about 3 ms and 10 nF in about 6 ms.
 - The gate itself follows +VBIAS through about 7.7 kΩ and 0.2 µF (τ ≈ 1.4 ms), so it settles a few ms after that.
+
+**Estimate (dotted in the chart at the top).** +VBIAS is taken to reach 90 % in 3 ms (one pole), followed by the fitted 1.45 ms gate time constant. Before RF, the current comes from the fitted square law below; once RF starts, from the measured second element of the same capture, where the bias was already nearly up. The first element then starts like the second: PA current up within about 5 ms and RF on time at 20 ms, instead of waiting about 55 ms.
 
 The datasheet lists the cap as optional, but I'd keep a small one: BYP is a high-impedance pin next to the PA, and the cap is also its RF bypass.
 
