@@ -2,6 +2,8 @@
 
 Bench notes, 15 December 2026. Steve KK7KNB, with analysis by Claude Code.
 
+**Follow-up (16–17 December):** [Keydown-Surge-Followup.md](Keydown-Surge-Followup.md) covers the drain regulator stress from holding the bias on, a drain-on test build (75.90), the B109 and B97/B105 capacitor changes, and corrections to this page.
+
 Every time the HL2 starts transmitting, the PA drain supply switches on. For a few milliseconds the two LDMOS transistors together conduct several amps with no RF.
 
 - **Stock 74.2:** this lasts about 1.5 ms. It is the PA current reading of 4095 that Dalton W5EIM reported 2 to 3 ms after a transmit request, so that reading is real current, not a meter fault.
@@ -24,7 +26,7 @@ From the HL2 build 9 schematic (pages 2, 6 and 7):
 - **Drain supply:** U8, an ST1S10 switching regulator from 12 V, set to 8.0 V by R19 16.2k / R46 1.8k. The gateware enables it at key-down (`pwr_envpa`). It has 110 µF on its output (C28–C32).
 - **Current sense:** R123, 0.04 Ω, between the drain supply and the PA, with about 26 µF on the PA side (C92, C144–C147). U14, an INA199 with a gain of 50, reads across it and feeds the MAX11613 ADC through a 270 Ω / 1 kΩ divider. U14 is powered from the drain supply itself.
 - **PA:** T3 feeds the drains of Q3 and Q4. Each LDMOS has a feedback link from drain to gate: B97 0.1 µF + R92 270 Ω for Q3, B105 + R99 for Q4.
-- **Gate bias:** the LP2985 regulator (U19) and a 27k / 9.1k / 10k divider per gate. On 74.2 it is on only in transmit; with the bias fix it is on whenever the PA is enabled (`pwr_envbias = ~vna & pa_enable & temp_enabletx`).
+- **Gate bias:** the LP2985 regulator (U19) through 27k from +VBIAS and 9.1k to the MCP4662 per gate (the 10k to ground, R128/R129, and the bias-node caps B104/B107 are not fitted; corrected in the follow-up). On 74.2 it is on only in transmit; with the bias fix it is on whenever the PA is enabled (`pwr_envbias = ~vna & pa_enable & temp_enabletx`).
 
 ## One key-down, measured
 
