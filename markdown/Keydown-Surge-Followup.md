@@ -2,6 +2,8 @@
 
 Bench notes, 16–17 December 2026. Steve KK7KNB, with analysis by Claude Code. Follows [Keydown-Surge.md](Keydown-Surge.md).
 
+**Update, 24 December:** both capacitor changes have now been made and measured; see [Keydown-Capfix-Results.md](Keydown-Capfix-Results.md).
+
 Summary:
 
 - **Holding the PA bias on between overs** (74.4 and 75.2x) puts the drain regulator into its short-circuit protection at every key-down, with its inductor well past its saturation rating. I suggest not transmitting with those builds, CW especially, until this is resolved.
