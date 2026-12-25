@@ -368,11 +368,18 @@ always @(posedge clk) rxclrstatus <= ~rxclrstatus;
 
 assign int_tx_on = (tx_on | ext_ptt ) & ~ext_txinhibit & run & temp_enabletx;
 
-assign pwr_envbias = int_tx_on & ~vna & pa_enable;
+// Drain first, bias about 2 ms later, drain held on 50 ms after key-up (see pa_seq.v).
+pa_seq pa_seq_i (
+  .clk         (clk                                  ),
+  .tick        (qmsec_pulse                          ),
+  .pa_tx_on    (int_tx_on & ~vna & pa_enable         ),
+  .pa_ok       (~vna & pa_enable & temp_enabletx     ),
+  .pwr_envpa   (pwr_envpa                            ),
+  .pwr_envbias (pwr_envbias                          )
+);
 assign pwr_envop = int_tx_on;
 assign pa_exttr = int_tx_on;
 assign pa_inttr = int_tx_on & ~vna & (pa_enable | ~tr_disable);
-assign pwr_envpa = int_tx_on & ~vna & pa_enable;
 
 assign rffe_rfsw_sel = ~vna & pa_enable;
 
