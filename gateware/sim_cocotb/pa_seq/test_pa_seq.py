@@ -1,11 +1,11 @@
-"""pa_seq: drain first, bias BIAS_DLY ticks later, drain hang DRAIN_HANG ticks after key-up."""
+"""pa_seq: drain first, bias BIAS_DLY ticks after every key-down, drain hang DRAIN_HANG ticks after key-up."""
 import os
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, FallingEdge
 
 TICK = int(os.environ.get('TICK_CLKS', '8'))   # clocks per 0.25 ms tick
-BIAS_DLY, HANG = 9, 200
+BIAS_DLY, HANG = 11, 200
 
 
 async def run(dut, ticks, log, tx=None, ok=None):
@@ -60,8 +60,10 @@ async def keyup_hang_and_quick_rekey(dut):
     await run(dut, 40, log, tx=0)                 # 10 ms gap, inside the hang
     assert all(e == (1, 0) for e in log[k:]), 'gap: bias off at once, drain held on'
     k = len(log)
-    await run(dut, 4, log, tx=1)
-    assert all(e == (1, 1) for e in log[k:]), 're-key inside the hang: bias at once, no drain gap'
+    await run(dut, 20, log, tx=1)
+    assert all(e[0] == 1 for e in log[k:]), 're-key inside the hang: no drain gap'
+    delay = (first(log, 1, 1, k) - k) / TICK
+    assert BIAS_DLY - 1 <= delay <= BIAS_DLY, f're-key inside the hang: bias still waits, got {delay} ticks'
 
 
 @cocotb.test()

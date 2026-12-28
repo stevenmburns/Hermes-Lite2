@@ -3,16 +3,18 @@
 // The drain-to-gate feedback caps (B97/B105) couple the drain supply's switch-on step onto the PA gates.
 // If the gate bias is already rising when the drain steps, the kick adds to it and the PA conducts
 // amps for about a millisecond. So at key-down the drain supply (pwr_envpa) switches on first and the
-// gate-bias LDO (pwr_envbias) only after the drain has been up for BIAS_DLY ticks, by which time the
-// kick has decayed. At key-up the bias goes off at once and the drain stays on for DRAIN_HANG ticks
-// more with the bias off (the PA draws nothing): a re-key inside the hang sees no drain step at all,
-// and gets its bias straight away.
+// gate-bias LDO (pwr_envbias) only BIAS_DLY ticks after key-down, by which time the kick has decayed.
+// At key-up the bias goes off at once and the drain stays on for DRAIN_HANG ticks more with the bias
+// off (the PA draws nothing): a re-key inside the hang sees no drain step at all. The bias still waits
+// BIAS_DLY after every key-down, inside the hang too, because key-down brings a second, smaller gate
+// bump of about 2 ms even without a drain step (likely the driver supply +VOP switching on, coupled
+// through B99); a bias that rises on top of it overshoots.
 //
 // tick: one-clock pulse every 0.25 ms (control.v qmsec_pulse). pa_tx_on: transmit with the PA in
 // circuit. pa_ok: the PA may be powered at all (PA enabled, not VNA, not over temperature); dropping it
 // ends the hang at once.
 module pa_seq #(
-  parameter BIAS_DLY   = 9,    // ticks the drain must be up before the bias may switch on (2-2.25 ms)
+  parameter BIAS_DLY   = 11,   // ticks after key-down before the bias may switch on (2.5-2.75 ms)
   parameter DRAIN_HANG = 200   // ticks the drain stays on after key-up (50 ms)
 ) (
   input  clk,
@@ -41,9 +43,10 @@ end
 
 assign pwr_envpa = pa_tx_on | hang;
 
-// Time the drain has been on, saturating; restarts whenever the drain is off.
+// Time since key-down, saturating; restarts at every key-up. A cold key-down switches the drain on
+// at the same moment, so this is also the time the drain has been up.
 always @(posedge clk) begin
-  if (~pwr_envpa) up_cnt <= 4'd0;
+  if (~pa_tx_on) up_cnt <= 4'd0;
   else if (tick & ~(&up_cnt)) up_cnt <= up_cnt + 4'd1;
 end
 

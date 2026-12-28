@@ -368,7 +368,7 @@ always @(posedge clk) rxclrstatus <= ~rxclrstatus;
 
 assign int_tx_on = (tx_on | ext_ptt ) & ~ext_txinhibit & run & temp_enabletx;
 
-// Drain first, bias about 2 ms later, drain held on 50 ms after key-up (see pa_seq.v).
+// Drain first, bias about 2.5 ms after every key-down, drain held on 50 ms after key-up (see pa_seq.v).
 pa_seq pa_seq_i (
   .clk         (clk                                  ),
   .tick        (qmsec_pulse                          ),
