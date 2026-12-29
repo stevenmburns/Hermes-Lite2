@@ -10,7 +10,9 @@ Summary:
 - **A test build, 75.92, removes the rest at the gaps tested.** It brings the drain up first, enables the bias 2.5 ms after every key-down, and holds the drain on for 50 ms after key-up. From 10 to 108 ms out of transmit the gate never went above its normal bias, and the current never above the normal bias current. Pre-release: [v75.92-biasdelay](https://github.com/stevenmburns/Hermes-Lite2/releases/tag/v75.92-biasdelay).
 - **No 4095 PA-current readings** on any build, at drive 0 or at 5 W. **The transmit spectrum is unchanged** from the 30 November baselines on all nine bands, at drive 0 and at 5 W.
 
-![Second-element PA current peak against time out of transmit, one line per build, plus the 24 December state before the bleeder](images/keydown_surge4/bleeder_gap_sweep.png)
+![Second-element PA current peak against time out of transmit: the stock board, B109 only, B109 + B97/B105, and the board as it is now on 74.2, 75.24 and 75.92](images/keydown_surge4/bleeder_gap_sweep.png)
+
+The dashed lines are the board's earlier states, from the earlier pages: stock, then B109 4.7 nF, then B109 + B97/B105 10 nF. The solid lines are the board as it is now, on three builds. The stock and B109-only boards sit at the current-sense amplifier's clamp near 3 A at every gap, so their true peaks are higher.
 
 Each point is one pair of 40 ms CW elements. The x axis is how long EXTTR was high (out of transmit) before the second element. The radio holds transmit for about 44 ms after each element at the default latency and hang, so a "100 ms" keying gap is about 60 ms out of transmit. The 24 December page's "second element, 100 ms later" was in fact about 59 ms out of transmit.
 
