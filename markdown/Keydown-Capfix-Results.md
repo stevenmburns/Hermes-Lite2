@@ -2,6 +2,8 @@
 
 Bench notes, 24 December 2026. Steve KK7KNB, with analysis by Claude Code. Follows [Keydown-Surge-Followup.md](Keydown-Surge-Followup.md), which proposed the two changes and estimated their effect.
 
+**Update, 28 December:** a bleeder across C88, B109 at 10 nF and a drain-first test build (75.92) remove the residual spike described below; see [Keydown-Bleeder-Results.md](Keydown-Bleeder-Results.md).
+
 Summary:
 
 - **B109, 0.1 µF → 4.7 nF, fixes the slow first dit.** After idle, RF now reaches 90 % at 26 ms after MOX instead of 78 ms (drive 0), and the first element starts like the second. On its own this change makes the key-down spike last longer, so it should go in with the B97/B105 change.
