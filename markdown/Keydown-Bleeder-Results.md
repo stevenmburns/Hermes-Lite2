@@ -7,7 +7,7 @@ Summary:
 - **Two more hardware changes:** B109 from 4.7 nF to 10 nF (TI's recommended value), and a 2.2 kΩ bleeder across C88, the bias regulator's 10 µF output capacitor. The bleeder empties C88 between elements in a few tens of milliseconds instead of a few hundred.
 - **With these and the B97/B105 change, stock 74.2 and 75.24 are clean unless an element is re-keyed within about 30 ms.** The first element after idle has no spike. A second element at 60 ms or more out of transmit draws only the normal bias current. Before the bleeder it peaked at 2.1 A at the same gap.
 - **What's left at short gaps, 0.6–1.1 A at 9–17 ms, comes from a gate bump I hadn't accounted for.** It arrives with every key-down, even with no drain step. My best guess is the driver amplifier's supply switching on, coupled to the gate through B99; that's not yet proven. The bias regulator restarting now overshoots by only about 0.1 V, which is too little to matter.
-- **A test build, 75.92, removes the rest.** It brings the drain up first, enables the bias 2.5 ms after every key-down, and holds the drain on for 50 ms after key-up. From 10 to 108 ms out of transmit the gate never went above its normal bias, and the current never above the normal bias current. Pre-release: [v75.92-biasdelay](https://github.com/stevenmburns/Hermes-Lite2/releases/tag/v75.92-biasdelay).
+- **A test build, 75.92, removes the rest at the gaps tested.** It brings the drain up first, enables the bias 2.5 ms after every key-down, and holds the drain on for 50 ms after key-up. From 10 to 108 ms out of transmit the gate never went above its normal bias, and the current never above the normal bias current. Pre-release: [v75.92-biasdelay](https://github.com/stevenmburns/Hermes-Lite2/releases/tag/v75.92-biasdelay).
 - **No 4095 PA-current readings** on any build, at drive 0 or at 5 W. **The transmit spectrum is unchanged** from the 30 November baselines on all nine bands, at drive 0 and at 5 W.
 
 ![Second-element PA current peak against time out of transmit, one line per build, plus the 24 December state before the bleeder](images/keydown_surge4/bleeder_gap_sweep.png)
@@ -98,12 +98,19 @@ The carrier difference is DC offset in the TX path. It varies from run to run, s
 ## Recommendations
 
 - **Caps plus bleeder** (B97/B105 10 nF C0G, B109 10 nF, 2.2 kΩ across C88): fixes the first dit and the surge for SSB, FT8/FT4 and CW with a break-in hang of about 30 ms or more, on stock 74.2 or 75.24.
-- **For full QSK, add 75.92.** It also works on a stock board, where it keys no worse than 74.2. It needs the caps to remove the spike, though: with stock 0.1 µF in B97/B105 the drain kick alone lifts the gates to about 3.5 V.
+- **For faster break-in (re-keys within about 30 ms), add 75.92.** It also works on a stock board, where it keys no worse than 74.2. It needs the caps to remove the spike, though: with stock 0.1 µF in B97/B105 the drain kick alone lifts the gates to about 3.5 V.
+- **This is not yet a full-QSK result.** Everything here ran at the default 20 ms latency and 12 ms PTT hang, which hold transmit for about 44 ms after each element; the short gaps came from long keying gaps, not from QSK settings. Untested so far:
+  - low latency with no hang;
+  - gaps under 10 ms;
+  - strings of dits at speed.
+
+  With latency under about 8 ms, RF on a cold first element could start before the bias has settled: 75.92 waits 2.5 ms, then the bias takes about 5 ms to rise.
 - **75.91** was an intermediate step and isn't released. 75.92 supersedes it.
 
 ## Open questions
 
-- **The source of the gate bump.** Probing +VOP or the driver side of B99 at key-down would confirm or rule out the driver supply.
+- **The source of the gate bump.** Probing +VOP and the driver side of B99 at key-down should confirm or rule out the driver supply; that's planned for the next scope session.
+- **QSK settings.** 75.92 at 6–10 ms latency, no hang, dits at 25–40 wpm: current spikes, first-dit clipping and RF overshoot.
 - **Quiescent current up about 30 %** since 17 December (24 December page). Not re-checked this session.
 - **Other boards.** All of this is one HL2.
 
